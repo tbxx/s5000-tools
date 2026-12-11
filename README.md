@@ -24,6 +24,10 @@ replace Akai's Windows-only ak.Sys on macOS, Linux and Windows.
   - **Transfers:** a tree of each connected sampler's memory and disks. Drag
     between the sampler, a Mac/PC folder, the Finder and other samplers.
     Programs and multis bring their samples and programs along.
+  - **Disk access:** browse the sampler's disks, and copy files and whole
+    folders (folders of folders too) between them and the computer, both
+    ways, or load them straight into memory. Create and delete folders and
+    files on the disk, and save memory to it.
   - **Front panel:** the live screen with clickable soft keys.
   - **Meters.**
   - **Program editor:** live, including draggable envelopes.
@@ -52,7 +56,7 @@ replace Akai's Windows-only ak.Sys on macOS, Linux and Windows.
 |---|---|
 | S5000, OS 2.14, macOS 14 (Apple Silicon) | Works: transfers in both directions with dependencies, rename/delete/create, live parameter editing, front panel, meters |
 | Disk operations (load, save, delete on the sampler's disks) | Works. One documented disk command restarts an S5000 and is never sent |
-| Copying files between the computer and the sampler's disks | Works, both ways, on a 32 GB FAT32 card. The sampler reports no free space, so none is shown |
+| Copying files and folders between the computer and the sampler's disks | Works, both ways, nested folders included, on a 32 GB FAT32 card. The sampler reports no free space, so none is shown |
 | S6000, OS 1.x, other OS 2.x versions | Untested; likely to work |
 | Windows, Linux | Builds and passes tests; untested with a sampler |
 
@@ -146,7 +150,6 @@ release (`.github/workflows/release.yml`).
 ## Planned
 
 - An effects editor in the app.
-- Confirming disk operations on hardware.
 - Signed and notarised macOS builds.
 
 ## Credits
