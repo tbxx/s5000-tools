@@ -62,6 +62,10 @@ pub struct DiskState {
     pub disks: Vec<SimDisk>,
     selected: Option<usize>,
     path: Vec<String>,
+    /// Files a save (`10 2C`, `10 2D`) added to the current folder. The
+    /// S5000 leaves them out of the file list until a folder is opened
+    /// (OS 2.14, 2026-12-11).
+    unlisted: Vec<String>,
 }
 
 impl DiskState {
@@ -72,6 +76,20 @@ impl DiskState {
             folder = folder.folder_mut(name)?;
         }
         Some(folder)
+    }
+
+    /// The current folder's file names as the sampler lists them.
+    fn listed(&mut self) -> Option<Vec<String>> {
+        let unlisted = std::mem::take(&mut self.unlisted);
+        let names = self
+            .current()?
+            .files
+            .iter()
+            .map(|(n, _)| n.clone())
+            .filter(|n| !unlisted.contains(n))
+            .collect();
+        self.unlisted = unlisted;
+        Some(names)
     }
 }
 
@@ -162,9 +180,14 @@ impl Simulator {
             }
         }
         let folder = self.disk.current().ok_or(INVALID_DISK)?;
+        let mut added = Vec::new();
         for (file, bytes) in writes {
-            folder.put_file(&file, bytes, overwrite);
+            let new = folder.file(&file).is_none();
+            if folder.put_file(&file, bytes, overwrite) && new {
+                added.push(file);
+            }
         }
+        self.disk.unlisted.extend(added);
         Ok(())
     }
 
@@ -183,6 +206,7 @@ impl Simulator {
                         .ok_or(0x10C_u16)?;
                     self.disk.selected = Some(i);
                     self.disk.path.clear();
+                    self.disk.unlisted.clear();
                     None
                 }
                 0x04 => Some(vec![self.disk.disks.len() as u8]),
@@ -232,6 +256,11 @@ impl Simulator {
                         .collect(),
                 ),
                 0x13 => {
+                    self.disk.unlisted.clear();
+                    // Like the S5000: an empty message first, from three or more folders deep.
+                    if name.is_empty() && self.disk.path.len() >= 3 {
+                        self.out.push_back(vec![0xF0, 0xF7]);
+                    }
                     if name.is_empty() {
                         self.disk.path.clear();
                     } else {
@@ -245,6 +274,7 @@ impl Simulator {
                     None
                 }
                 0x14 => {
+                    self.disk.unlisted.clear();
                     self.disk.path.pop().ok_or(0x03_u16)?;
                     None
                 }
@@ -290,16 +320,13 @@ impl Simulator {
                         .0 = new;
                     None
                 }
-                0x20 => {
-                    Some(encode::u14(self.disk.current().ok_or(INVALID_DISK)?.files.len() as u16).to_vec())
-                }
+                0x20 => Some(encode::u14(self.disk.listed().ok_or(INVALID_DISK)?.len() as u16).to_vec()),
                 0x22 => Some(
                     self.disk
-                        .current()
+                        .listed()
                         .ok_or(INVALID_DISK)?
-                        .files
                         .iter()
-                        .flat_map(|(n, _)| encode::string(n))
+                        .flat_map(|n| encode::string(n))
                         .collect(),
                 ),
                 0x23 => {
@@ -413,11 +440,11 @@ impl Simulator {
         }
     }
 
-    /// Raw `41 <name>`: the bytes of a file in the current folder.
-    pub(crate) fn disk_file(&mut self, name: &str) -> Vec<u8> {
+    /// Raw `41 <index>`: the bytes of a file in the current folder.
+    pub(crate) fn disk_file(&mut self, index: usize) -> Vec<u8> {
         self.disk
             .current()
-            .and_then(|f| f.file(name).map(<[u8]>::to_vec))
+            .and_then(|f| f.files.get(index).map(|(_, b)| b.clone()))
             .unwrap_or_default()
     }
 

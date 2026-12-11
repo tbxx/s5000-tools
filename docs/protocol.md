@@ -150,7 +150,7 @@ ak.Sys then polls continuously:
 | `02 30` / `02 31` | ~200 ms | wave / CPU memory free, in % (as shown on the LCD) |
 | raw `50` | ~60 ms, only with the meter window open | level meters, see [§12](#12-level-meters) |
 | raw `01` | ~150 ms, only with the panel window open | screen image, see [§11](#11-front-panel) |
-| `0C 42`, `02 20`, `0A 12` | ~4 s | current multi index, current mode (?), current program index |
+| `0C 42`, `02 20`, `0A 12` | ~4 s | current multi index, play mode, current program index |
 
 ak.Sys wraps groups of queries in `00 03 01` … `00 03 00` (item sync on/off).
 
@@ -162,8 +162,29 @@ heartbeat messages on (`00 07 01`):
   once per change. Parameter edits do not set it.
 - byte 2 = `01` or `02`: seen while front-panel keys are pressed (meaning
   unconfirmed).
-- byte 0 = `01`: a 128-byte block follows, seen once multis exist (meaning
-  unknown).
+- byte 0 = `01`: a 128-byte block follows, seen once multis exist. It has
+  one byte per part of the current multi (byte 0 = part 1, up to part 128),
+  holding the number of voices that part is playing. ak.Sys uses it for its
+  part activity display.
+
+  Checked on an S5000 on 2026-12-10, with a multi whose parts 1 and 11 were
+  on MIDI channel 1A, part 2 on 2A and part 10 on 4A, each playing a
+  single-zone program:
+
+  | Played | Bytes set |
+  |---|---|
+  | nothing | all zero |
+  | one note on channel 1 | byte 0 = 1, byte 10 = 1 |
+  | a three-note chord on channel 2 | byte 1 = 3 |
+  | one note on channel 4 | byte 9 = 1 |
+  | all of the above together | bytes 0, 1, 9, 10 = 1, 3, 1, 1 |
+
+  The block follows the multi being played, which is not always the
+  current one (§5). Each byte went back to zero within one poll of the
+  note-off. Muting a part
+  or changing its output on the front panel leaves the block unchanged.
+  Untested: whether a voice still sounding its release counts, and whether a
+  note on a program with layered zones counts as one voice or several.
 
 ## 4. Value encodings
 
@@ -181,8 +202,9 @@ Several encodings are in use; each parameter table states which one applies.
 | string | n | ASCII, terminated by `00` |
 
 All SysEx data bytes are 7-bit. Memory indexes are 14-bit. The raw transfer
-commands (§6) also carry 2-byte indexes. With fewer than 128 items both
-readings agree; with more, the encoding needs checking against the sampler.
+commands (§6) are not SysEx and carry **plain 16-bit big-endian** indexes:
+128 is `00 80`, not `01 00`. With fewer than 128 items the two readings
+agree; past that, only the 16-bit form works (§6).
 
 ## 5. System and memory commands
 
@@ -209,6 +231,18 @@ all of these (`crates/s5k/src/items.rs`, `sampler.rs`).
 | `14 10`, `14 11 <index>`, `14 13`, `14 14` | scenelists: count, name by index, current index, current name |
 | `16 10`, `16 11 <index>`, `16 13`, `16 14` | MIDI song files: the same |
 | `16 20`, `16 21 <index>` | set lists: count, name by index |
+
+**The current multi and the playing one.** In Multi play mode the sampler
+plays one multi, chosen on the front panel. Selecting a multi over SysEx
+(`0C 06`, `0C 05`) makes it current for SysEx commands but does not change
+the multi being played; neither do creating (`0C 01`), renaming (`0C 30`) or
+deleting (`0C 08`) one, though each moves the current multi. Setting the play
+mode (`02 10 00`, Multi) plays the current multi. So the current multi names
+the playing one only until something selects another over SysEx; s5000-tools
+re-selects the previous current multi after its own creates, renames and
+deletes, and plays a multi with `0C 05 <name>` then `02 10 00`. Checked on an
+S5000 (OS 2.14) on 2026-12-10, with the keep-alive voice counts (§3).
+Untested: whether choosing a multi on the front panel moves the current one.
 
 "All names" and "all numbers" with nothing in memory answer error `04`, as
 does "current" (and its name) with nothing current; check the count first.
@@ -294,9 +328,31 @@ To get a multi with everything it uses, ak.Sys reads each part's program name
 
 ### Disk transfers
 
-`41 <file name> 00` (get from disk) and `40 <size> <file name> 00` (send to
-disk) act on the current disk folder; see [§13](#13-disk-tools). Not verified
-on hardware.
+Both act on the current folder of the selected disk; see
+[§13](#13-disk-tools).
+
+```
+host:    41 <index hi> <index lo>          get the file at this index in the folder
+         ... then as for getting an item from memory: block size, data, 00 ...
+
+host:    40 <file size, 4 bytes BE> <file name> 00
+         ... then as for sending an item to memory ...
+```
+
+`41` takes the file's **index** in the folder (as listed by `10 22`), not its
+name: a name gets no reply. s5000-tools looks the index up with `10 24` first.
+Captured from ak.Sys dragging a file off a sampler disk, and verified on an
+S5000 (OS 2.14) on 2026-12-10, both ways, with a FAT32 card: a 88,244-byte
+WAV came back byte for byte in 0.23 s, and files sent with `40` load as
+samples.
+
+### Indexes of 128 and more
+
+Indexes in `21`/`23`/`25`/`29` and `41` are 16-bit big-endian. Verified on
+2026-12-10 with 133 samples in memory and 130 files in one disk folder,
+each with a unique first sample value: indexes 127-132 returned the right
+items as `00 7F`-`00 84`. Sent as 7-bit pairs (`01 00`), memory gets
+returned an empty item and disk gets no reply.
 
 ## 7. Program parameters
 
@@ -596,7 +652,7 @@ whatever asks for it.
 | `10 08` | handle of the selected disk |
 | `10 09` | current folder path (a single `00` at the root) |
 | `10 0A` | format: 0 other, 1 MS-DOS, 2 FAT32, 3 ISO9660, 4 S1000, 5 S3000, 6 EMU, 7 Roland |
-| `10 0B` | free space in bytes (56-bit) |
+| `10 0B` | free space in bytes (56-bit); always 0 on an S5000 (OS 2.14) with a 32 GB FAT32 card, even after the SAVE page has shown "Free 30.4Gb". ak.Sys never sends it |
 | `10 0D <handle> <0/1>` | eject; 0 = fail if in use, 1 = discard virtual samples |
 | `10 0E <handle>` | name of a disk |
 
@@ -639,11 +695,21 @@ Indexes of files and folders change whenever the disk changes, so refer to
 items by name where possible. Plain "load" does not load dependencies; use
 `10 2B` for that.
 
+From three or more folders deep, `10 13 00` (open the root) answers with an
+empty message, `F0 F7`, before its normal reply; it does go to the root.
+s5000-tools skips empty messages while waiting for a reply (OS 2.14,
+2026-12-11).
+
+After a save (`10 2C`), `10 20` and `10 22` still list the folder as it was:
+the saved files appear only once a folder is opened again (`10 13`, or `10 14`
+and back). A file written by a raw `40` upload, a deleted file and a created
+or deleted sub-folder are listed at once (OS 2.14, 2026-12-11). s5000-tools
+re-opens the folder after a save.
+
 ## 14. Open questions
 
-- 2-byte index encoding in the raw transfer commands for indexes ≥ 128.
-- The 128-byte block after a `01 00 00 00` keep-alive reply.
-- `02 01`, `02 04`, `02 20`, `02 21` status values: the spec's OS
-  sub-version, model, play mode and panel lock. An S5000 answers 0, 0
-  (S5000), 1 (program mode) and 0.
+- `02 01`, `02 04`, `02 21` status values: the spec's OS sub-version,
+  model and panel lock. An S5000 answers 0, 0 (S5000) and 0. (`02 20` is
+  the play mode, 0 Multi, 1 Program, 2 Sample, 3 Muted: it answered 1 in
+  Program mode and 0 in Multi mode, 2026-12-10.)
 - `02 05` (read the clock) gets no answer on an S5000 with OS 2.14.

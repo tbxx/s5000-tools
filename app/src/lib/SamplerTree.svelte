@@ -100,7 +100,13 @@
         ondblclick={(e) => onrowdbl(row, e)}
         onpointerdown={(e) => onrowdown(e, row)}
       >
-        <span class="disc" role="presentation" onclick={(e) => (e.stopPropagation(), tree.toggle(row))}>
+        <span
+          class="disc"
+          role="presentation"
+          onclick={(e) => (e.stopPropagation(), tree.toggle(row))}
+          ondblclick={(e) => e.stopPropagation()}
+          onpointerdown={(e) => e.stopPropagation()}
+        >
           {row.expandable ? (row.expanded ? "▾" : "▸") : ""}
         </span>
         {#if row.type === "group"}
@@ -239,9 +245,13 @@
   .row.target:not(.selected) {
     background: var(--select-soft);
   }
+  /* The whole height of the row, so the triangle is easy to hit. */
   .disc {
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     font-size: 10px;
-    text-align: center;
     color: var(--muted);
   }
   .selected .disc,

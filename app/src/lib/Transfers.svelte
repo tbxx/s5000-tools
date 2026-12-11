@@ -4,7 +4,7 @@
   // from the Finder, and between samplers; files go where their type
   // belongs (.wav to Samples, .akp to Programs, .akm to Multis).
   import { onMount, untrack } from "svelte";
-  import { SvelteSet } from "svelte/reactivity";
+  import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -44,26 +44,75 @@
   });
 
   function asTransferable(r: Row): Transferable {
-    return { source: r.source!, kind: r.kind as Kind, size: r.size };
+    return { source: r.source!, kind: r.type === "folder" ? "folder" : (r.kind as Kind), size: r.size };
   }
 
   // --- Mac side --------------------------------------------------------------------
   let entries = $state<Entry[]>([]);
+  /** Sub-folders opened in place with their triangle, and what is in them. */
+  const macOpen = new SvelteSet<string>();
+  const macKids = new SvelteMap<string, Entry[]>();
   const macSel = new SvelteSet<string>();
   let macAnchor = $state<string | null>(null);
   const folder = $derived(app.settings.folder ?? "");
-  const selectedFiles = $derived(entries.filter((e) => macSel.has(e.path) && e.kind !== "dir"));
+
+  interface MacRow {
+    key: string;
+    depth: number;
+    /** The folder the row is in. */
+    parent: string;
+    entry?: Entry;
+    /** For an open folder with nothing to show. */
+    note?: string;
+  }
+  const macRows = $derived.by(() => {
+    const out: MacRow[] = [];
+    const walk = (list: Entry[], depth: number, parent: string) => {
+      for (const entry of list) {
+        out.push({ key: entry.path, depth, parent, entry });
+        if (entry.kind !== "dir" || !macOpen.has(entry.path)) continue;
+        const kids = macKids.get(entry.path);
+        if (kids?.length) walk(kids, depth + 1, entry.path);
+        else out.push({ key: `${entry.path}|note`, depth: depth + 1, parent: entry.path, note: kids ? "No .wav, .akp or .akm files" : "Loading…" });
+      }
+    };
+    walk(entries, 0, folder);
+    return out;
+  });
+  const macEntries = $derived(macRows.flatMap((r) => (r.entry ? [r.entry] : [])));
+  /** Selected files and folders; a folder goes whole. */
+  const selectedMac = $derived(macEntries.filter((e) => macSel.has(e.path)));
   const macPlace = $derived<Place | null>(folder ? { at: "mac", folder } : null);
 
+  async function loadKids(path: string) {
+    try {
+      macKids.set(path, await api.listFolder(path));
+    } catch (e) {
+      macOpen.delete(path);
+      macKids.delete(path);
+      app.fail(e);
+    }
+  }
+
+  function toggleMac(entry: Entry) {
+    if (macOpen.has(entry.path)) return void macOpen.delete(entry.path);
+    macOpen.add(entry.path);
+    if (!macKids.has(entry.path)) void loadKids(entry.path);
+  }
+
+  /** Reads the folder again, and the sub-folders open in it. */
   async function loadFolder() {
     if (!folder) return;
     try {
       entries = await api.listFolder(folder);
-      for (const p of [...macSel]) if (!entries.some((e) => e.path === p)) macSel.delete(p);
     } catch (e) {
       entries = [];
       app.fail(e);
     }
+    for (const p of [...macKids.keys()]) if (!macOpen.has(p)) macKids.delete(p);
+    await Promise.all([...macOpen].map(loadKids));
+    const shown = new Set(macEntries.map((e) => e.path));
+    for (const p of [...macSel]) if (!shown.has(p)) macSel.delete(p);
   }
 
   // Reload when the folder changes or a transfer finishes.
@@ -80,6 +129,8 @@
 
   function setFolder(path: string) {
     macSel.clear();
+    macOpen.clear();
+    macKids.clear();
     app.save({ folder: path });
   }
 
@@ -87,10 +138,11 @@
     setFolder(folder.replace(/\/[^/]+\/?$/, "") || "/");
   }
 
-  function macTransferables(files = selectedFiles): Transferable[] {
-    return transfers.fromPaths(
-      files.map((f) => f.path),
-      new Map(files.map((f) => [f.path, f.size])),
+  function macTransferables(entries = selectedMac): Transferable[] {
+    return entries.map((e) =>
+      e.kind === "dir"
+        ? { source: { at: "macfolder", path: e.path }, kind: "folder", size: null }
+        : { source: { at: "mac", path: e.path }, kind: e.kind, size: e.size },
     );
   }
 
@@ -139,13 +191,12 @@
   }
 
   function clickMac(e: MouseEvent, entry: Entry) {
-    macAnchor = pick(e, entry.path, entries.map((x) => x.path), macSel, macAnchor);
+    macAnchor = pick(e, entry.path, macEntries.map((x) => x.path), macSel, macAnchor);
   }
 
   function dblMac(entry: Entry) {
     if (entry.kind === "dir") return setFolder(entry.path);
-    const to = app.active;
-    if (to) send(macTransferables([entry]), { at: "memory", sampler: to.id });
+    if (sendDest) send(macTransferables([entry]), sendDest);
     else app.fail("Connect a sampler first.");
   }
 
@@ -158,10 +209,18 @@
   }
 
   const getSelected = () => send(selectedItems.map(asTransferable), macPlace);
-  const sendTo = $derived(app.active && app.active.status === "connected" ? app.active : null);
+  /**
+   * Where Send (and a double-click on a Mac file) puts files: where a drop
+   * on the row selected in the tree would, so a disk folder or a sampler's
+   * memory; with nothing selected there, the active sampler's memory.
+   */
+  const sendDest = $derived.by<Place | null>(() => {
+    const at = rows.find((r) => r.key === focus)?.drop ?? (app.active ? { at: "memory" as const, sampler: app.active.id } : null);
+    return at && at.at !== "mac" && app.sampler(at.sampler)?.status === "connected" ? at : null;
+  });
   function sendSelected() {
-    if (!sendTo) return app.fail("Connect a sampler first.");
-    send(macTransferables(), { at: "memory", sampler: sendTo.id });
+    if (!sendDest) return app.fail("Connect a sampler first.");
+    send(macTransferables(), sendDest);
   }
 
   async function play(row: Row) {
@@ -369,7 +428,8 @@
     else if ((e.metaKey || e.ctrlKey) && e.key === "a") {
       e.preventDefault();
       sel.clear();
-      for (const r of rows) if (r.source) sel.add(r.key);
+      // Items and files; folders would copy their files twice.
+      for (const r of rows) if (r.source && r.type !== "folder") sel.add(r.key);
     } else if (e.key === " " && selectedRows.length === 1 && selectedRows[0].kind === "sample" && selectedRows[0].type === "item") {
       e.preventDefault();
       play(selectedRows[0]);
@@ -381,7 +441,7 @@
     else if ((e.metaKey || e.ctrlKey) && e.key === "a") {
       e.preventDefault();
       macSel.clear();
-      for (const x of entries) if (x.kind !== "dir") macSel.add(x.path);
+      for (const x of macEntries) if (x.kind !== "dir") macSel.add(x.path);
     }
   }
 
@@ -423,7 +483,7 @@
   }
 
   function macDown(e: PointerEvent, entry: Entry) {
-    if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || entry.kind === "dir") return;
+    if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey) return;
     if (!macSel.has(entry.path)) {
       macSel.clear();
       macSel.add(entry.path);
@@ -438,7 +498,7 @@
       if (Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) < 5) return;
       const items = pressed.from === "tree" ? selectedItems.map(asTransferable) : macTransferables();
       if (!items.length) return;
-      const first = pressed.from === "tree" ? selectedItems[0].label : selectedFiles[0].name;
+      const first = pressed.from === "tree" ? selectedItems[0].label : selectedMac[0].name;
       drag = { id: ++dragIds, from: pressed.from, items, label: items.length === 1 ? first : `${items.length} items`, x: 0, y: 0, target: null, out: false, finder: "idle" };
     }
     drag.x = e.clientX;
@@ -513,7 +573,7 @@
 
   /** Leaves the window: hand the files to a native drag, fetching them first if needed. */
   async function toFinder(d: Drag) {
-    if (promiseDrags && d.items.every((i) => i.source.at !== "mac")) return promiseDrag(d);
+    if (promiseDrags && d.items.every((i) => i.source.at !== "mac" && i.source.at !== "macfolder")) return promiseDrag(d);
     let paths = transfers.ready(d.items);
     if (!paths) {
       d.finder = "fetching";
@@ -587,8 +647,7 @@
             .catch(() => app.fail("Drop a folder here to open it, or drop files on a sampler."));
         return;
       }
-      const items = transfers.fromPaths(payload.paths);
-      if (items.length) send(items, place);
+      void transfers.fromFinder(payload.paths).then((items) => items.length && send(items, place));
     });
     const unlistenDrop = listen<{ token: number; folder: string }>("drag-out-drop", ({ payload }) =>
       droppedInFinder(payload.token, payload.folder),
@@ -685,11 +744,14 @@
     </button>
     <button
       onclick={sendSelected}
-      disabled={!selectedFiles.length || !sendTo}
-      title={sendTo ? `Send the selected files to ${app.label(sendTo.id)}` : "Connect a sampler first"}
+      disabled={!selectedMac.length || !sendDest}
+      title={sendDest
+        ? `Send the selected files to ${describePlace(sendDest)}. Select a disk folder in the tree to send there.`
+        : "Connect a sampler first"}
     >
       ← Send
     </button>
+    {#if sendDest}<p class="hint to">to {describePlace(sendDest)}</p>{/if}
     <hr class="rule soft" />
     <label title="Copy a program's samples, or a multi's programs and samples, with it. You choose which in a dialog.">
       <input type="checkbox" checked={app.settings.deps} onchange={(e) => app.save({ deps: e.currentTarget.checked })} />
@@ -722,26 +784,53 @@
       {#if !folder}
         <p class="empty">Choose a folder, or drop one here from the Finder.</p>
       {:else}
-        {#each entries as entry (entry.path)}
-          {@const sub = entry.kind === "dir" ? JSON.stringify({ at: "mac", folder: entry.path }) : undefined}
-          <!-- svelte-ignore a11y_click_events_have_key_events (the listbox handles keys) -->
-          <div
-            class="row"
-            role="option"
-            tabindex="-1"
-            aria-selected={macSel.has(entry.path)}
-            class:selected={macSel.has(entry.path)}
-            class:dir={entry.kind === "dir"}
-            class:target={sub !== undefined && target !== null && JSON.stringify(target) === sub}
-            data-drop={sub}
-            onclick={(e) => clickMac(e, entry)}
-            ondblclick={() => dblMac(entry)}
-            onpointerdown={(e) => macDown(e, entry)}
-          >
-            <span class="icon">{entry.kind === "dir" ? "▸" : entry.kind === "sample" ? "∿" : entry.kind === "program" ? "P" : "M"}</span>
-            <span class="name">{entry.name}</span>
-            <span class="size">{entry.kind === "dir" ? "" : formatBytes(entry.size)}</span>
-          </div>
+        {#each macRows as r (r.key)}
+          {#if r.entry}
+            {@const entry = r.entry}
+            {@const open = macOpen.has(entry.path)}
+            <!-- A folder takes drops into itself; a file in an opened sub-folder, into that folder. -->
+            {@const sub =
+              entry.kind === "dir"
+                ? JSON.stringify({ at: "mac", folder: entry.path })
+                : r.depth > 0
+                  ? JSON.stringify({ at: "mac", folder: r.parent })
+                  : undefined}
+            <!-- svelte-ignore a11y_click_events_have_key_events (the listbox handles keys) -->
+            <div
+              class="row"
+              role="option"
+              tabindex="-1"
+              aria-selected={macSel.has(entry.path)}
+              class:selected={macSel.has(entry.path)}
+              class:dir={entry.kind === "dir"}
+              class:target={sub !== undefined && target !== null && JSON.stringify(target) === sub}
+              style:--depth={r.depth}
+              data-drop={sub}
+              onclick={(e) => clickMac(e, entry)}
+              ondblclick={() => dblMac(entry)}
+              onpointerdown={(e) => macDown(e, entry)}
+            >
+              {#if entry.kind === "dir"}
+                <span
+                  class="disc"
+                  role="presentation"
+                  title={open ? "Close the folder" : "Open the folder here (double-click the folder to go into it)"}
+                  onclick={(e) => (e.stopPropagation(), toggleMac(entry))}
+                  ondblclick={(e) => e.stopPropagation()}
+                  onpointerdown={(e) => e.stopPropagation()}>{open ? "▾" : "▸"}</span
+                >
+              {:else}
+                <span></span>
+              {/if}
+              <span class="icon">{entry.kind === "dir" ? "▭" : entry.kind === "sample" ? "∿" : entry.kind === "program" ? "P" : "M"}</span>
+              <span class="name">{entry.name}</span>
+              <span class="size">{entry.kind === "dir" ? "" : formatBytes(entry.size)}</span>
+            </div>
+          {:else}
+            <div class="row note" style:--depth={r.depth} data-drop={JSON.stringify({ at: "mac", folder: r.parent })}>
+              <span></span><span></span><span class="name">{r.note}</span>
+            </div>
+          {/if}
         {:else}
           <p class="empty">No .wav, .akp or .akm files here.</p>
         {/each}
@@ -906,12 +995,28 @@
   }
   .row {
     display: grid;
-    grid-template-columns: 16px 1fr 70px;
-    gap: 8px;
+    grid-template-columns: 14px 16px 1fr 70px;
+    gap: 6px;
     align-items: center;
-    padding: 0 8px;
+    padding: 0 8px 0 calc(4px + var(--depth, 0) * 14px);
     min-height: 23px;
     border-bottom: 1px solid var(--rule-soft);
+  }
+  .row.note {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  /* The whole height of the row, so the triangle is easy to hit. */
+  .disc {
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    color: var(--muted);
+  }
+  .selected .disc {
+    color: inherit;
   }
   .row.selected {
     background: var(--select);
@@ -984,6 +1089,10 @@
     margin: 0;
     font-size: 11px;
     color: var(--muted);
+  }
+  .hint.to {
+    margin-top: -4px;
+    overflow-wrap: anywhere;
   }
   .link {
     border: none;

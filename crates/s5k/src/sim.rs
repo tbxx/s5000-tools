@@ -41,7 +41,7 @@ pub struct Simulator {
     pub programs: Vec<(String, Vec<u8>)>,
     pub multis: Vec<(String, Vec<u8>)>,
     current: [usize; 3],
-    out: VecDeque<Vec<u8>>,
+    pub(crate) out: VecDeque<Vec<u8>>,
     pending: Vec<u8>,
     mode: Mode,
     upload_size: usize,
@@ -54,6 +54,13 @@ pub struct Simulator {
     heartbeat: bool,
     /// Memory as of the last keep-alive, to tell whether it changed.
     seen: Option<Vec<String>>,
+    /// Play mode (`02 20`): 0 Multi.
+    play_mode: u8,
+    /// The multi being played, by name. Selecting another multi over SysEx
+    /// does not change it; setting Multi play mode plays the current one.
+    playing: Option<String>,
+    /// Notes held over USB MIDI: (channel, note).
+    held: Vec<(u8, u8)>,
 }
 
 const BLOCK: usize = 16384;
@@ -102,6 +109,9 @@ impl Simulator {
             log: Vec::new(),
             heartbeat: false,
             seen: None,
+            play_mode: 0,
+            playing: None,
+            held: Vec::new(),
         }
     }
 
@@ -126,6 +136,7 @@ impl Simulator {
         multi.set_part_program(0, "Drums").unwrap();
         multi.set_part_program(1, "Pad").unwrap();
         sim.multis.push(("Song".into(), multi.to_bytes()));
+        sim.playing = Some("Song".into());
 
         // A disk holding copies of these and a little more.
         let file = |name: &str, bytes: &[u8]| (name.to_string(), bytes.to_vec());
@@ -281,6 +292,21 @@ impl Simulator {
             (section::SYSTEM, 0x03) => self.reply(&msg, 0x52, &encode::string("AKAI S5000 (simulated)")),
             (section::SYSTEM, 0x00) => self.reply(&msg, 0x52, &[2, 14]),
             (section::SYSTEM, 0x30 | 0x31) => self.reply(&msg, 0x52, &[99]),
+            (section::SYSTEM, 0x20) => self.reply(&msg, 0x52, &[self.play_mode]),
+            (section::SYSTEM, 0x10) => {
+                self.play_mode = args.first().copied().unwrap_or(0).min(3);
+                if self.play_mode == 0 {
+                    self.playing = self.multis.get(self.current[2]).map(|(n, _)| n.clone());
+                }
+                self.done(&msg)
+            }
+            (section::MULTI, 0x43) => match self.multis.get(self.current[2]) {
+                Some((name, _)) => {
+                    let name = encode::string(name);
+                    self.reply(&msg, 0x52, &name)
+                }
+                None => self.error(&msg, 4),
+            },
             (section::SYSTEM, 0x32) => {
                 self.samples.clear();
                 self.programs.clear();
@@ -322,13 +348,14 @@ impl Simulator {
                 let k = kind_of(msg.section).unwrap();
                 let i = self.current[k];
                 let name = encode::read_string(args).0;
-                match self.list(k).get_mut(i) {
-                    Some(entry) => {
-                        entry.0 = name;
-                        self.done(&msg)
-                    }
-                    None => self.error(&msg, 4),
+                let Some(entry) = self.list(k).get_mut(i) else {
+                    return self.error(&msg, 4);
+                };
+                let old = std::mem::replace(&mut entry.0, name.clone());
+                if k == 2 && self.playing.as_ref() == Some(&old) {
+                    self.playing = Some(name);
                 }
+                self.done(&msg)
             }
             (section::PROGRAM, 0x03) => {
                 let kgs = args.first().copied().unwrap_or(1) as usize;
@@ -561,7 +588,13 @@ impl Simulator {
             Some(0x03 | 0x04) => {}
             Some(0x30) => {
                 let changed = self.memory_changed();
-                self.out.push_back(vec![0, 0, 0, if changed { 2 } else { 0 }]);
+                let block = self.heartbeat && !self.multis.is_empty();
+                self.out
+                    .push_back(vec![block as u8, 0, 0, if changed { 2 } else { 0 }]);
+                if block {
+                    let voices = self.part_voices();
+                    self.out.push_back(voices.to_vec());
+                }
             }
             Some(0x01) => {
                 let screen = vec![0u8; SCREEN_BYTES];
@@ -581,13 +614,13 @@ impl Simulator {
                     0x23 => 1,
                     _ => 2,
                 };
-                let i = read_u14(&p[1..]).unwrap_or(0) as usize;
+                let i = p.get(1..3).map_or(0, |b| u16::from_be_bytes([b[0], b[1]])) as usize;
                 let data = self.list(k).get(i).map(|e| e.1.clone()).unwrap_or_default();
                 self.next_block(data, 0);
             }
             Some(0x41) => {
-                let name = encode::read_string(&p[1..]).0;
-                let data = self.disk_file(&name);
+                let i = p.get(1..3).map_or(0, |b| u16::from_be_bytes([b[0], b[1]])) as usize;
+                let data = self.disk_file(i);
                 self.next_block(data, 0);
             }
             Some(&cmd @ (0x20 | 0x22 | 0x24 | 0x40)) if p.len() > 5 => {
@@ -603,6 +636,48 @@ impl Simulator {
                 };
                 self.next_request_with_size(size);
             }
+            _ => {}
+        }
+    }
+
+    /// The keep-alive's 128 bytes: voices per part of the playing multi, one
+    /// per held note on the part's channel and within its key range.
+    fn part_voices(&self) -> [u8; 128] {
+        let mut voices = [0u8; 128];
+        let multi = (self.play_mode == 0)
+            .then_some(self.playing.as_ref())
+            .flatten()
+            .and_then(|name| self.multis.iter().find(|(n, _)| n == name))
+            .and_then(|(_, b)| Multi::parse(b).ok());
+        let Some(m) = multi else { return voices };
+        for (part, v) in voices.iter_mut().enumerate().take(m.part_count()) {
+            if m.part_program(part).is_none() {
+                continue;
+            }
+            let get = |f: &str| m.part_get(part, f).unwrap_or(0);
+            let (ch, low, high) = (get("midi_channel"), get("low_key"), get("high_key"));
+            let n = self
+                .held
+                .iter()
+                .filter(|&&(c, k)| i32::from(c) == ch && (low..=high).contains(&i32::from(k)))
+                .count();
+            *v = n.min(127) as u8;
+        }
+        voices
+    }
+
+    /// Follows notes played over USB MIDI, for the voice counts.
+    fn play(&mut self, msg: &[u8]) {
+        let (status, ch) = (msg[0] & 0xF0, msg[0] & 0x0F);
+        match (status, msg.get(1).copied(), msg.get(2).copied()) {
+            (0x90, Some(k), Some(vel)) if vel > 0 => {
+                if !self.held.contains(&(ch, k)) {
+                    self.held.push((ch, k));
+                }
+            }
+            (0x80 | 0x90, Some(k), _) => self.held.retain(|&h| h != (ch, k)),
+            // All sound off, all notes off.
+            (0xB0, Some(120 | 123), _) => self.held.retain(|&(c, _)| c != ch),
             _ => {}
         }
     }
@@ -684,8 +759,11 @@ impl Transport for Simulator {
         let in_upload_data = matches!(&self.mode, Mode::Upload { want, got, .. } if got < want);
         if packet.first() == Some(&sysex::WRAP) && packet.len() >= 3 && !in_upload_data {
             // A wrapped MIDI channel message (a note from the keyboard): the
-            // simulator makes no sound.
+            // simulator makes no sound, but counts the voices it would play.
             if self.pending.is_empty() && packet.get(3).is_some_and(|&b| b != 0xF0) {
+                if sysex::is_channel_message(&packet[3..]) {
+                    self.play(&packet[3..]);
+                }
                 return Ok(());
             }
             self.pending.extend_from_slice(&packet[3..]);

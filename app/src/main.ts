@@ -17,4 +17,17 @@ addEventListener(
   true,
 );
 
+// The webview's own right-click menu (Reload, Back, Inspect Element) is for
+// web pages, not this app. Keep it in text fields and on selected text, for
+// Cut, Copy and Paste, and everywhere in development builds, for the
+// inspector.
+if (!import.meta.env.DEV) {
+  addEventListener("contextmenu", (e) => {
+    const t = e.target as HTMLElement | null;
+    const editable = t?.closest("input, textarea, [contenteditable]:not([contenteditable='false'])");
+    const selected = !!getSelection()?.toString();
+    if (!editable && !selected) e.preventDefault();
+  });
+}
+
 export default mount(App, { target: document.getElementById("app")! });

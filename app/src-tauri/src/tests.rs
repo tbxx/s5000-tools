@@ -554,6 +554,162 @@ fn disk_files_to_the_computer_and_other_samplers() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+// --- Folders -----------------------------------------------------------------------------
+
+fn disk_folder(sampler: u32, path: &[&str]) -> Source {
+    Source::DiskFolder {
+        sampler,
+        disk: 5,
+        path: path.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+fn listing(samplers: &Samplers, id: u32, path: &[&str]) -> (Vec<String>, Vec<String>) {
+    let path: Vec<String> = path.iter().map(|s| s.to_string()).collect();
+    let l = block(
+        samplers
+            .worker(Some(id))
+            .unwrap()
+            .call(move |s| disk::list(s, &DiskPos { disk: 5, path }, false)),
+    )
+    .unwrap();
+    (l.folders, l.files.into_iter().map(|f| f.name).collect())
+}
+
+#[test]
+fn folders_of_folders_copy_whole() {
+    let samplers = simulators(2);
+    let dir = temp_dir("folders");
+
+    // A disk folder to the computer arrives as a folder of the same name.
+    let r = run(
+        &samplers,
+        disk_folder(1, &["DRUMS"]),
+        mac(&dir),
+        Deps::Skip,
+        false,
+    );
+    assert_eq!(r.done, ["Drums.akp", "Kick.wav", "Snare.wav"]);
+    assert_eq!(r.paths, [dir.join("DRUMS")]);
+    assert_eq!(
+        files_in(&dir.join("DRUMS")),
+        set(&["Drums.akp", "Kick.wav", "Snare.wav"])
+    );
+    run(
+        &samplers,
+        disk_folder(1, &["SYNTHS"]),
+        mac(&dir),
+        Deps::Skip,
+        false,
+    );
+
+    // KIT/DRUMS, KIT/SYNTHS/MORE/EVEN (the pad), a text file and an empty folder.
+    let kit = dir.join("KIT");
+    let deep = kit.join("SYNTHS").join("MORE").join("EVEN");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::create_dir_all(kit.join("NOTHING").join("INSIDE")).unwrap();
+    std::fs::rename(dir.join("DRUMS"), kit.join("DRUMS")).unwrap();
+    for f in ["Lead.akp", "Lead A3.wav"] {
+        std::fs::rename(dir.join("SYNTHS").join(f), kit.join("SYNTHS").join(f)).unwrap();
+    }
+    for f in ["Pad.akp", "Pad C3.wav"] {
+        std::fs::rename(dir.join("SYNTHS").join(f), deep.join(f)).unwrap();
+    }
+    std::fs::write(kit.join("notes.txt"), "not a sampler file").unwrap();
+
+    // The computer to a disk folder: every level, nothing else.
+    let source = Source::MacFolder { path: kit.clone() };
+    let r = run(
+        &samplers,
+        source.clone(),
+        disk_at(2, &["EMPTY"]),
+        Deps::Skip,
+        false,
+    );
+    assert_eq!(r.done.len(), 7);
+    assert!(r.done.contains(&"SYNTHS/MORE/EVEN/Pad C3.wav".to_string()));
+    assert_eq!(listing(&samplers, 2, &["EMPTY"]).0, ["KIT"]);
+    assert_eq!(
+        listing(&samplers, 2, &["EMPTY", "KIT"]),
+        (vec!["DRUMS".into(), "SYNTHS".into()], vec![])
+    );
+    assert_eq!(listing(&samplers, 2, &["EMPTY", "KIT", "SYNTHS"]).0, ["MORE"]);
+    let pad = listing(&samplers, 2, &["EMPTY", "KIT", "SYNTHS", "MORE", "EVEN"]).1;
+    assert_eq!(
+        pad.into_iter().collect::<BTreeSet<_>>(),
+        set(&["Pad.akp", "Pad C3.wav"])
+    );
+    // Again: everything is there, so nothing is copied unless replacing.
+    let r = run(
+        &samplers,
+        source.clone(),
+        disk_at(2, &["EMPTY"]),
+        Deps::Skip,
+        false,
+    );
+    assert!(r.done.is_empty() && r.skipped.len() == 7);
+    let r = run(
+        &samplers,
+        source.clone(),
+        disk_at(2, &["EMPTY"]),
+        Deps::Skip,
+        true,
+    );
+    assert_eq!(r.done.len(), 7);
+
+    // A disk folder into its own sampler's memory (the sampler loads each file),
+    // and a computer folder into another's.
+    clear(&samplers, 2);
+    let r = run(
+        &samplers,
+        disk_folder(2, &["EMPTY", "KIT"]),
+        mem(2),
+        Deps::Skip,
+        false,
+    );
+    assert_eq!(r.done.len(), 7);
+    let [samples, programs, _] = names(&samplers, 2);
+    assert_eq!(
+        set(&samples.iter().map(String::as_str).collect::<Vec<_>>()),
+        set(&["Kick", "Snare", "Lead A3", "Pad C3"])
+    );
+    assert_eq!(
+        set(&programs.iter().map(String::as_str).collect::<Vec<_>>()),
+        set(&["Drums", "Lead", "Pad"])
+    );
+    clear(&samplers, 1);
+    run(&samplers, source, mem(1), Deps::Skip, false);
+    assert_eq!(names(&samplers, 1)[1].len(), 3);
+
+    // And back from the disk to the computer, tree and all.
+    let back = temp_dir("folders-back");
+    run(
+        &samplers,
+        disk_folder(2, &["EMPTY", "KIT"]),
+        mac(&back),
+        Deps::Skip,
+        false,
+    );
+    assert_eq!(
+        files_in(&back.join("KIT").join("SYNTHS").join("MORE").join("EVEN")),
+        set(&["Pad.akp", "Pad C3.wav"])
+    );
+    assert!(!back.join("KIT").join("NOTHING").exists());
+
+    // Into the folder it is in, or into itself: refused.
+    for dest in [disk_at(2, &["EMPTY"]), disk_at(2, &["EMPTY", "KIT", "DRUMS"])] {
+        let req = Request {
+            source: disk_folder(2, &["EMPTY", "KIT"]),
+            dest,
+            deps: Deps::Skip,
+            replace: true,
+        };
+        assert!(block(transfer::run(&samplers, req, recorder().0)).is_err());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(back).unwrap();
+}
+
 // --- Worker ----------------------------------------------------------------------------
 
 #[test]
@@ -582,11 +738,78 @@ fn memory_changes_are_reported() {
     let samplers = Samplers::new(move |id, e| seen.lock().unwrap().push((id, e)));
     block(samplers.add(Origin::Simulator)).unwrap();
     let worker = samplers.worker(None).unwrap();
+    let memory_changes = || {
+        let all = events.lock().unwrap();
+        all.iter().filter(|(_, e)| *e == Event::MemoryChanged).count()
+    };
     std::thread::sleep(Duration::from_millis(500));
-    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(memory_changes(), 0);
     block(worker.with(|dev| dev.create_program("New", 1))).unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(*events.lock().unwrap(), [(1, Event::MemoryChanged)]);
+    assert_eq!(memory_changes(), 1);
+}
+
+#[test]
+fn busy_workers_still_send_keep_alives() {
+    let samplers = simulators(1);
+    let worker = samplers.worker(None).unwrap();
+    // A note on channel 1 plays part 1 of the demo multi. Then a job every
+    // 50 ms, as the meters poll, so the worker is never idle for 200 ms.
+    worker.post(|s| drop(s.device().map(|d| d.midi(&[0x90, 60, 100]))));
+    for _ in 0..12 {
+        block(worker.with(|dev| dev.meters())).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let voices = block(worker.call(|s| Ok(s.activity.voices.clone()))).unwrap();
+    assert_eq!(voices.first(), Some(&1));
+}
+
+#[test]
+fn multi_activity_is_reported() {
+    use crate::worker::Activity;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let seen = events.clone();
+    let samplers = Samplers::new(move |id, e| seen.lock().unwrap().push((id, e)));
+    block(samplers.add(Origin::Simulator)).unwrap();
+    let worker = samplers.worker(None).unwrap();
+    let last = || {
+        let all = events.lock().unwrap();
+        all.iter()
+            .rev()
+            .find_map(|(_, e)| match e {
+                Event::Activity(a) => Some(a.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let idle = last();
+    assert_eq!(idle.playing.as_deref(), Some("Song"));
+    assert_eq!(idle.voices, [0; 128]);
+    let read = block(worker.call(|s| Ok(s.activity.clone()))).unwrap();
+    assert_eq!(read, idle);
+
+    // A note on channel 2 plays part 2 (Pad).
+    worker.post(|s| drop(s.device().map(|d| d.midi(&[0x91, 60, 100]))));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(last().voices[..3], [0, 1, 0]);
+
+    // Another multi playing: the note is not on any of its parts.
+    block(worker.with(|dev| dev.create_multi("Other", 32))).unwrap();
+    block(worker.call(|s| {
+        s.device()?.play_multi("Other").map_err(|e| e.to_string())?;
+        s.recheck_playing = true;
+        Ok(())
+    }))
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        last(),
+        Activity {
+            playing: Some("Other".into()),
+            voices: vec![0; 128]
+        }
+    );
 }
 
 // --- Multi editor --------------------------------------------------------------------------

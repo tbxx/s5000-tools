@@ -287,3 +287,151 @@ fn hardware_disks_are_listed() {
     let disks = block(samplers.worker(Some(1)).unwrap().with(|dev| dev.disks())).unwrap();
     eprintln!("disks: {disks:?}");
 }
+
+/// A short silent mono WAV.
+fn silent_wav(frames: u32) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend(b"RIFF");
+    v.extend((36 + frames * 2).to_le_bytes());
+    v.extend(b"WAVEfmt ");
+    v.extend(16u32.to_le_bytes());
+    v.extend(1u16.to_le_bytes());
+    v.extend(1u16.to_le_bytes());
+    v.extend(44100u32.to_le_bytes());
+    v.extend((44100u32 * 2).to_le_bytes());
+    v.extend(2u16.to_le_bytes());
+    v.extend(16u16.to_le_bytes());
+    v.extend(b"data");
+    v.extend((frames * 2).to_le_bytes());
+    v.resize(v.len() + frames as usize * 2, 0);
+    v
+}
+
+/// A folder of folders from the Mac to the first writable hard disk's
+/// root, back to the Mac, and into memory; everything it made is deleted.
+#[test]
+#[ignore]
+fn hardware_folder_of_folders() {
+    use crate::disk::{self, DiskPos};
+    let Some(samplers) = connect() else { return };
+    let w = samplers.worker(Some(1)).unwrap();
+    let disks = block(w.call(disk::disks)).unwrap();
+    let Some(d) = disks.iter().find(|d| d.writable && d.kind == "hard disk") else {
+        eprintln!("no writable hard disk: {disks:?}");
+        return;
+    };
+    let handle = d.handle;
+    const TOP: &str = "s5k hw KIT";
+
+    let tmp = std::env::temp_dir().join(format!("s5k-hw-folders-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let deep = tmp.join(TOP).join("MORE").join("Even Deeper");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::create_dir_all(tmp.join(TOP).join("DRUMS")).unwrap();
+    std::fs::write(tmp.join(TOP).join("DRUMS").join("s5k hw A.wav"), silent_wav(2205)).unwrap();
+    std::fs::write(deep.join("s5k hw B.wav"), silent_wav(4410)).unwrap();
+
+    let run = |source: Source, dest: Place| {
+        let req = Request {
+            source,
+            dest,
+            deps: Deps::Skip,
+            replace: true,
+        };
+        block(transfer::run(&samplers, req, Progress::new(1, |_| {})))
+    };
+    let on_disk = |path: &[&str]| Place::Disk {
+        sampler: 1,
+        disk: handle,
+        path: path.iter().map(|s| s.to_string()).collect(),
+    };
+    let ls = |path: &[&str]| {
+        let path: Vec<String> = path.iter().map(|s| s.to_string()).collect();
+        block(w.call(move |s| disk::list(s, &DiskPos { disk: handle, path }, false)))
+    };
+
+    let outcome = (|| -> Result<(), String> {
+        let r = run(Source::MacFolder { path: tmp.join(TOP) }, on_disk(&[]))?;
+        eprintln!("to disk: {:?}", r.done);
+        let deep_listing = ls(&[TOP, "MORE", "Even Deeper"])?;
+        eprintln!("{TOP}: {:?}", ls(&[TOP])?.folders);
+        eprintln!(
+            "deepest: {:?}",
+            deep_listing.files.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
+        assert_eq!(deep_listing.files.len(), 1);
+
+        let back = tmp.join("back");
+        let r = run(
+            Source::DiskFolder {
+                sampler: 1,
+                disk: handle,
+                path: vec![TOP.into()],
+            },
+            Place::Mac { folder: back.clone() },
+        )?;
+        eprintln!("back: {:?}", r.done);
+        let a = std::fs::read(
+            back.join(TOP)
+                .join("MORE")
+                .join("Even Deeper")
+                .join("s5k hw B.wav"),
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(a, silent_wav(4410));
+
+        let r = run(
+            Source::DiskFolder {
+                sampler: 1,
+                disk: handle,
+                path: vec![TOP.into()],
+            },
+            Place::Memory { sampler: 1 },
+        )?;
+        eprintln!("to memory: {:?}", r.done);
+        let names = block(w.with(|dev| dev.sample_names())).unwrap();
+        assert!(
+            names.iter().any(|n| n == "s5k hw A") && names.iter().any(|n| n == "s5k hw B"),
+            "{names:?}"
+        );
+        Ok(())
+    })();
+
+    // Clean up: the samples in memory, then the disk tree, deepest first.
+    for name in ["s5k hw A", "s5k hw B"] {
+        let _ = block(w.with(move |dev| {
+            let i = index_of(dev, Kind::Sample, name)?;
+            dev.delete(Kind::Sample.item(), i)
+        }));
+    }
+    let tree: [(&[&str], &str, Option<&str>); 4] = [
+        (&[TOP, "MORE", "Even Deeper"], "", Some("s5k hw B.wav")),
+        (&[TOP, "MORE"], "Even Deeper", None),
+        (&[TOP, "DRUMS"], "", Some("s5k hw A.wav")),
+        (&[TOP], "MORE", None),
+    ];
+    for (path, folder, file) in tree {
+        let pos = DiskPos {
+            disk: handle,
+            path: path.iter().map(|s| s.to_string()).collect(),
+        };
+        let (folder, file) = (folder.to_string(), file.map(str::to_string));
+        let _ = block(w.call(move |s| {
+            disk::at(s, &pos, |dev| match &file {
+                Some(f) => dev.delete_file(f),
+                None => dev.delete_folder(&folder),
+            })
+        }));
+    }
+    for (path, folder) in [(&[TOP][..], "DRUMS"), (&[][..], TOP)] {
+        let pos = DiskPos {
+            disk: handle,
+            path: path.iter().map(|s| s.to_string()).collect(),
+        };
+        let folder = folder.to_string();
+        let _ = block(w.call(move |s| disk::at(s, &pos, |dev| dev.delete_folder(&folder))));
+    }
+    eprintln!("root folders after cleanup: {:?}", ls(&[]).map(|l| l.folders));
+    let _ = std::fs::remove_dir_all(&tmp);
+    outcome.unwrap();
+}

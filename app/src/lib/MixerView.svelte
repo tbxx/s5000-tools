@@ -1,14 +1,17 @@
 <script lang="ts">
   // The multi editor's mixer view: a channel strip per part, 32 at a time,
   // with an overview of every block of 32 above them. Each strip, top to
-  // bottom: part number, program, MIDI channel, output, FX bus, FX send,
-  // pan, key range, mute/solo and the level fader. The same values as the
-  // table view, and the same writes.
+  // bottom: part number, signal lamp, program, MIDI channel, output, FX bus,
+  // FX send, pan, key range, mute/solo and the level fader. The same values
+  // as the table view, and the same writes. The lamps (and the overview's
+  // bars) light while the sampler plays the part, when it is playing this
+  // multi.
   //
   // Keyboard: Tab and ← → move through the controls, strip by strip; ↑ ↓
   // change a value, ⌥← ⌥→ move to the same control in the next strip.
   import type { MultiView, ParamInfo } from "./api";
   import Fader from "./Fader.svelte";
+  import Lamp, { lampColor } from "./Lamp.svelte";
   import MiniKnob from "./MiniKnob.svelte";
   import NumCell from "./NumCell.svelte";
   import { rove } from "./keys";
@@ -25,6 +28,7 @@
     usedOnly,
     programChoices,
     assign,
+    voices,
   }: {
     view: MultiView;
     valueOf: (p: number, id: string) => number | undefined;
@@ -37,6 +41,8 @@
     usedOnly: boolean;
     programChoices: (current: string | null) => string[];
     assign: (p: number, program: string) => void;
+    /** Voices each part plays; null when the sampler plays another multi. */
+    voices: ((p: number) => number) | null;
   } = $props();
 
   const P = "multi_part.";
@@ -62,6 +68,7 @@
         has: !!p.program,
         level: valueOf(b * BLOCK + j, `${P}level`) ?? 0,
         muted: valueOf(b * BLOCK + j, `${P}mute`) === 1,
+        sounding: lampColor(voices?.(b * BLOCK + j) ?? 0),
       })),
     })),
   );
@@ -132,7 +139,7 @@
         >
           <span class="bars" aria-hidden="true">
             {#each b.parts as x}
-              <span class="bar" class:has={x.has} class:muted={x.muted} style:height="{x.has ? Math.max(8, x.level) : 12}%"></span>
+              <span class="bar" class:has={x.has} class:muted={x.muted} class:sounding={x.sounding !== null} style:--lamp={x.sounding} style:height="{x.has ? Math.max(8, x.level) : 12}%"></span>
             {/each}
           </span>
           <span class="range">{b.from + 1}–{b.from + BLOCK}</span>
@@ -144,6 +151,7 @@
   <div class="desk" data-pane>
     <div class="labels" aria-hidden="true">
       <span class="r-num"></span>
+      <span class="r-sig">{#if voices}Signal{/if}</span>
       <span class="r-prog"><i style:background="var(--mta-purple)"></i>Program</span>
       <span class="r-sel"><i style:background="var(--mta-grey)"></i>MIDI</span>
       <span class="r-sel"><i style:background="var(--level)"></i>Out</span>
@@ -178,6 +186,7 @@
           aria-label="Part {i + 1}"
         >
           <button class="r-num num" aria-pressed={chosen.has(i)} aria-label="Select part {i + 1}">{i + 1}</button>
+          <span class="r-sig sig">{#if voices}<Lamp voices={voices(i)} />{/if}</span>
           <span class="r-prog prog" title={p.program ?? "No program"}>
             <span class="name">{p.program ?? "—"}</span>
             {#if editable}
@@ -289,6 +298,10 @@
   .bar.has.muted {
     background: var(--muted);
   }
+  .bar.sounding {
+    background: var(--lamp);
+    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--lamp) 70%, var(--text));
+  }
   .block .range {
     font-size: 10px;
     font-weight: 700;
@@ -335,6 +348,15 @@
   .r-num {
     height: 18px;
     flex: none;
+  }
+  .r-sig {
+    height: 10px;
+    flex: none;
+  }
+  .sig {
+    display: flex;
+    justify-content: center;
+    align-items: center;
   }
   .r-prog {
     height: 120px;

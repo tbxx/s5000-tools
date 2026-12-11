@@ -24,7 +24,13 @@
     { id: "multi", label: "Multi", bullet: "purple" },
   ] as const;
   type View = (typeof views)[number]["id"];
-  let view = $state<View>("transfers");
+  // For development: #connect=simulator&view=program&program=Drums connects
+  // to the simulator and opens a view (and a program, or multi=…). Read now,
+  // before the effect below rewrites it.
+  const hash = new URLSearchParams(location.hash.slice(1));
+  let view = $state<View>(views.find((x) => x.id === hash.get("view"))?.id ?? "transfers");
+  // Keep the view in the address, so reloading the page comes back to it.
+  $effect(() => history.replaceState(null, "", `#view=${view}`));
   // The Connect menu: each USB sampler not yet connected, then "simulator".
   // A hardware sampler is preselected whenever one is visible, unless the
   // user has picked something else.
@@ -105,14 +111,9 @@
     await initCommands(command);
     // "Back to main window" in the front panel or meters window.
     await listen<View>("dock", ({ payload }) => (view = payload));
-    // For development: #connect=simulator&view=program&program=Drums connects
-    // to the simulator and opens a view (and a program, or multi=…).
-    const hash = new URLSearchParams(location.hash.slice(1));
-    const v = views.find((x) => x.id === hash.get("view"));
     if (hash.get("connect") === "simulator") await app.connect({ kind: "simulator" });
     openProgram = hash.get("program") ?? undefined;
     openMulti = hash.get("multi") ?? undefined;
-    if (v) view = v.id;
     if (!hash.has("connect") && autoConnect() !== "off") await connectAll();
     await windows.init();
   });

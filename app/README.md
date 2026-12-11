@@ -28,8 +28,17 @@ any virtual machine first.
   - The lists follow programs, samples and multis created, deleted or
     renamed on the sampler's front panel.
   - Drag between memory, disk folders, the Mac folder, the Finder and other
-    samplers. Dropped files go where their type belongs (`.wav` → Samples,
-    `.akp` → Programs, `.akm` → Multis), wherever they land on a sampler.
+    samplers. Files dropped anywhere on a sampler's memory go where their
+    type belongs (`.wav` → Samples, `.akp` → Programs, `.akm` → Multis);
+    dropped on a disk or disk folder, they go into it.
+  - **← Send** and double-click send Mac files to the row selected in the
+    tree: a disk folder, or memory. The destination shows under the button.
+  - Triangles open folders in place, in the tree and in the Mac folder.
+  - Folders drag whole, folders of folders included: Mac or Finder ↔ a
+    disk folder, and either into memory (every level's files load, samples
+    first). Only `.wav`, `.akp` and `.akm` files go, and only folders that
+    hold some; at most 5000 files per folder. On the folder's own sampler
+    the sampler loads each file itself.
   - Programs and multis bring a dialog listing the samples and programs they
     use, with what already exists at the destination unticked.
   - Dragging out to the Finder fetches the items first (shown in the queue),
@@ -87,10 +96,16 @@ any virtual machine first.
   **New multi…** creates one in memory with 32, 64 or 128 parts. A `.akm`
   opened from the Mac is read-only, and lacks mute, solo and the multi
   number, which are only read live. The effects are not edited here.
+  **Play** makes the sampler play the multi shown (it then reads
+  **Playing**). While it plays, a lamp per part (table, mixer strip, key
+  range row) lights while the part sounds, from the voice counts in the
+  keep-alives: green for one voice, paling to white as the count doubles
+  (white at 16 or more). The worker checks which multi is playing every 2 s.
 
 The **Simulator** needs no hardware. It holds a few demo samples, programs, a
 multi and a disk with folders. Its screen is blank, its meters are silent,
-and it does not take parameter edits.
+and it does not take parameter edits. Notes from the Keyboard window light
+the lamps of the parts they would play.
 
 For development, a URL hash connects to the simulator and opens a view:
 
@@ -116,7 +131,8 @@ npx tauri build --debug        # app bundle in target/debug/bundle
 
 - `src-tauri/src/samplers.rs`: the connected samplers, each with its own
   worker thread (`worker.rs`) that owns the `Sampler`. Commands send it
-  closures; after 200 ms idle it sends keep-alives.
+  closures; every 200 ms, between jobs, it sends a keep-alive, and it
+  reports the playing multi and its parts' voices as `multi-activity`.
 - `src-tauri/src/transfer.rs`: every transfer (memory, disks, Mac, other
   samplers) with dependencies and progress. `disk.rs` tracks the selected
   disk and folder per sampler.

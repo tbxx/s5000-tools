@@ -12,13 +12,24 @@
 use crate::transfer::{Source, file_name};
 use crate::worker::CmdResult;
 
-/// The file name each item is written under, as the transfers will write it.
-fn names(items: &[Source]) -> CmdResult<Vec<String>> {
+/// The name each item is written under, as the transfers will write it,
+/// and whether it is a folder.
+fn names(items: &[Source]) -> CmdResult<Vec<(String, bool)>> {
     items
         .iter()
-        .map(|s| {
-            let (_, kind, name) = s.split()?;
-            Ok(file_name(&name, kind.ext()))
+        .map(|s| match s {
+            Source::DiskFolder { path, .. } => Ok((path.last().cloned().ok_or("no folder name")?, true)),
+            Source::MacFolder { path } => Ok((
+                path.file_name()
+                    .ok_or("no folder name")?
+                    .to_string_lossy()
+                    .into_owned(),
+                true,
+            )),
+            _ => {
+                let (_, kind, name) = s.split()?;
+                Ok((file_name(&name, kind.ext()), false))
+            }
         })
         .collect()
 }
@@ -51,7 +62,7 @@ mod imp {
     pub fn start(
         _app: tauri::AppHandle,
         _window: &tauri::WebviewWindow,
-        _names: Vec<String>,
+        _names: Vec<(String, bool)>,
         _icon: Vec<u8>,
     ) -> CmdResult<u32> {
         Err("file promise drags are macOS only".into())
@@ -272,7 +283,7 @@ mod imp {
     pub fn start(
         app: tauri::AppHandle,
         window: &tauri::WebviewWindow,
-        names: Vec<String>,
+        names: Vec<(String, bool)>,
         icon: Vec<u8>,
     ) -> CmdResult<u32> {
         let mtm = MainThreadMarker::new().ok_or("drag must start on the main thread")?;
@@ -295,11 +306,11 @@ mod imp {
 
         let items = NSMutableArray::new();
         let mut delegates = Vec::new();
-        for (i, name) in names.into_iter().enumerate() {
+        for (i, (name, folder)) in names.into_iter().enumerate() {
             let delegate = PromiseDelegate::new(token, name, app.clone(), mtm);
             let provider = NSFilePromiseProvider::initWithFileType_delegate(
                 NSFilePromiseProvider::alloc(),
-                &NSString::from_str("public.data"),
+                &NSString::from_str(if folder { "public.folder" } else { "public.data" }),
                 ProtocolObject::from_ref(&*delegate),
             );
             let item = NSDraggingItem::initWithPasteboardWriter(

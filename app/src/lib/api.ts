@@ -99,7 +99,18 @@ export type Place =
 export type Source =
   | { at: "memory"; sampler: number; kind: Kind; name: string }
   | { at: "mac"; path: string }
-  | { at: "disk"; sampler: number; disk: number; path: string[]; file: string };
+  | { at: "disk"; sampler: number; disk: number; path: string[]; file: string }
+  /** A folder, with its sub-folders: on the computer, or on a disk (`path` ends with its name). */
+  | { at: "macfolder"; path: string }
+  | { at: "diskfolder"; sampler: number; disk: number; path: string[] };
+
+/** What a transfer moves: an item of a kind, or a whole folder. */
+export type TransferKind = Kind | "folder";
+
+/** The sampler a source is on; null for the computer. */
+export function sourceSampler(s: Source): number | null {
+  return s.at === "mac" || s.at === "macfolder" ? null : s.sampler;
+}
 
 export type Deps = { mode: "skip" } | { mode: "all" } | { mode: "only"; files: string[] };
 
@@ -178,6 +189,15 @@ export interface MultiView {
 export interface MultiLive {
   values: Values;
   parts: Values[];
+}
+
+/** The multi a sampler is playing and how many voices each of its parts
+ *  plays (index 0 = part 1), from its keep-alives. */
+export interface Activity {
+  /** Null outside Multi play mode, with no multis, or not yet known. */
+  playing: string | null;
+  /** Empty until the first keep-alive with counts. */
+  voices: number[];
 }
 
 export interface Settings {
@@ -274,6 +294,9 @@ export const api = {
   midiReleaseAll: () => invoke<void>("midi_release_all"),
   setPartProgram: (multi: string, part: number, program: string) =>
     invoke<void>("set_part_program", { multi, part, program }),
+  multiActivity: (sampler: Id) => invoke<Activity>("multi_activity", { sampler }),
+  /** Makes the sampler play this multi, in Multi play mode. */
+  playMulti: (sampler: Id, multi: string) => invoke<void>("play_multi", { sampler, multi }),
 };
 
 /** Error text from a rejected command. */

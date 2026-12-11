@@ -75,6 +75,32 @@ impl<T: Transport> Sampler<T> {
             .transpose()
     }
 
+    /// Name of the current multi (`0C 43`); `None` when there is none.
+    ///
+    /// In Multi play mode this is also the multi the sampler plays, as long
+    /// as nothing has selected another one over SysEx since: selecting one
+    /// (`0C 06`, `0C 05`) does not change what plays. s5k puts the current
+    /// multi back after its own creates, renames and deletes, so it stays
+    /// the playing one (docs/protocol.md §5).
+    pub fn current_multi_name(&mut self) -> Result<Option<String>> {
+        let r = self.data(section::MULTI, 0x43, &[]);
+        Ok(optional(r)?.map(|d| encode::read_string(&d).0))
+    }
+
+    /// The play mode (`02 20`): 0 Multi, 1 Program, 2 Sample, 3 Muted.
+    pub fn play_mode(&mut self) -> Result<u8> {
+        let d = self.data(section::SYSTEM, 0x20, &[])?;
+        d.first().copied().ok_or_else(|| short("play mode"))
+    }
+
+    /// Makes the sampler play this multi: selects it (`0C 05`), then sets
+    /// Multi play mode (`02 10 00`), which plays the current multi. Checked
+    /// on an S5000 on 2026-12-10.
+    pub fn play_multi(&mut self, name: &str) -> Result<()> {
+        self.select_by_name(ItemKind::Multi, name)?;
+        self.data(section::SYSTEM, 0x10, &[0]).map(drop)
+    }
+
     /// Makes the item with this name current (`xx 05 <name>`). An unknown
     /// name is an error.
     pub fn select_by_name(&mut self, kind: ItemKind, name: &str) -> Result<()> {

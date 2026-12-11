@@ -266,7 +266,8 @@ class Tree {
         name,
         detail: "",
         size: null,
-        source: null,
+        // Dragged whole, sub-folders and all.
+        source: { at: "diskfolder", sampler, disk, path: sub },
         kind: null,
         disk,
         path: sub,
@@ -313,5 +314,7 @@ export function describePlace(p: Place): string {
 export function sourceLabel(s: Source): string {
   if (s.at === "memory") return `${s.name}.${extOf[s.kind]}`;
   if (s.at === "mac") return s.path.split(/[\\/]/).pop() ?? s.path;
+  if (s.at === "macfolder") return `${s.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? s.path}/`;
+  if (s.at === "diskfolder") return `${s.path[s.path.length - 1]}/`;
   return s.file;
 }

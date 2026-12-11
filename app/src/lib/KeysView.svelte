@@ -8,7 +8,11 @@
   //
   // Keyboard: Tab and ← → move through the controls, row by row; on a grip
   // ↑ ↓ move that end a semitone (Shift an octave), Home and End to the ends.
+  //
+  // A lamp before each program name lights while the sampler plays the
+  // part, when it is playing this multi.
   import type { MultiView, ParamInfo } from "./api";
+  import Lamp from "./Lamp.svelte";
   import NumCell from "./NumCell.svelte";
   import { noteName } from "./format";
   import { rove } from "./keys";
@@ -25,6 +29,7 @@
     chosen,
     onselect,
     usedOnly,
+    voices,
   }: {
     view: MultiView;
     valueOf: (p: number, id: string) => number | undefined;
@@ -35,6 +40,8 @@
     chosen: Set<number>;
     onselect: (e: MouseEvent | FocusEvent | null, i: number) => void;
     usedOnly: boolean;
+    /** Voices each part plays; null when the sampler plays another multi. */
+    voices: ((p: number) => number) | null;
   } = $props();
 
   const LO_ID = "multi_part.low_key";
@@ -176,7 +183,10 @@
         aria-label="Part {i + 1}"
       >
         <button class="num" aria-pressed={chosen.has(i)} aria-label="Select part {i + 1}">{i + 1}</button>
-        <span class="prog" title={p.program ?? "No program"}>{p.program ?? "—"}</span>
+        <span class="prog" title={p.program ?? "No program"}>
+          {#if voices}<Lamp voices={voices(i)} />{/if}
+          {p.program ?? "—"}
+        </span>
         <span class="box">
           {#if info(LO_ID)}<NumCell info={info(LO_ID)!} value={l} onchange={on((v) => write(i, LO_ID, Math.min(v, h ?? v)))} />{/if}
         </span>
@@ -298,6 +308,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 700;
+  }
+  .prog :global(.lamp) {
+    margin: 0 4px 2px 0;
   }
   .row.empty .prog {
     font-weight: 400;

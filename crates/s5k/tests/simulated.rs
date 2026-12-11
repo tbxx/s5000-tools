@@ -117,6 +117,61 @@ fn keep_alive_flags_memory_changes() {
 }
 
 #[test]
+fn keep_alive_counts_voices_per_part_of_the_playing_multi() {
+    let mut s = connect();
+    let voices = |s: &mut Sampler<Simulator>| s.keep_alive().unwrap().part_voices.unwrap();
+    assert!(voices(&mut s).iter().all(|&v| v == 0));
+    // Song: part 1 (Drums) on channel 1, part 2 (Pad) on channel 2.
+    s.midi(&[0x90, 60, 100]).unwrap();
+    s.midi(&[0x91, 60, 100]).unwrap();
+    s.midi(&[0x91, 64, 100]).unwrap();
+    assert_eq!(voices(&mut s)[..3], [1, 2, 0]);
+    s.midi(&[0x91, 64, 0]).unwrap();
+    assert_eq!(voices(&mut s)[..3], [1, 1, 0]);
+    s.midi(&[0xB0, 123, 0]).unwrap();
+    s.midi(&[0x81, 60, 0]).unwrap();
+    assert!(voices(&mut s).iter().all(|&v| v == 0));
+
+    // No multis, no counts.
+    let mut empty = Sampler::connect(Simulator::empty()).unwrap();
+    assert_eq!(empty.keep_alive().unwrap().part_voices, None);
+}
+
+#[test]
+fn the_current_multi_stays_the_playing_one() {
+    let mut s = connect();
+    assert_eq!(s.play_mode().unwrap(), 0);
+    assert_eq!(s.current_multi_name().unwrap().as_deref(), Some("Song"));
+    // Creating, renaming and deleting other multis puts Song back as current.
+    s.create_multi("Other", 32).unwrap();
+    assert_eq!(s.current_multi_name().unwrap().as_deref(), Some("Song"));
+    s.rename(ItemKind::Multi, 1, "Renamed").unwrap();
+    assert_eq!(s.current_multi_name().unwrap().as_deref(), Some("Song"));
+    // Renaming the playing multi: it is still current, under its new name.
+    s.rename(ItemKind::Multi, 0, "Tune").unwrap();
+    assert_eq!(s.current_multi_name().unwrap().as_deref(), Some("Tune"));
+
+    // Playing another multi moves the voice counts to its parts.
+    s.play_multi("Renamed").unwrap();
+    assert_eq!(s.current_multi_name().unwrap().as_deref(), Some("Renamed"));
+    s.midi(&[0x90, 60, 100]).unwrap();
+    // Renamed is blank: no programs, so nothing sounds.
+    assert!(
+        s.keep_alive()
+            .unwrap()
+            .part_voices
+            .unwrap()
+            .iter()
+            .all(|&v| v == 0)
+    );
+    s.play_multi("Tune").unwrap();
+    assert_eq!(s.keep_alive().unwrap().part_voices.unwrap()[0], 1);
+    s.delete(ItemKind::Multi, 1).unwrap();
+    assert_eq!(s.current_multi_name().unwrap().as_deref(), Some("Tune"));
+    assert!(s.play_multi("Nope").is_err());
+}
+
+#[test]
 fn lists_dependencies() {
     let mut s = connect();
     let deps = s.program_dependencies(0).unwrap();
@@ -161,6 +216,10 @@ fn simulated_disk() {
 
     // Save a multi with everything it uses.
     s.save_to_disk(0, SaveType::Multi, true, true).unwrap();
+    // Like the S5000, the list shows saved files once the folder is opened again.
+    assert_eq!(s.files().unwrap(), ["Copy.wav"]);
+    s.parent_folder().unwrap();
+    s.open_folder("EMPTY").unwrap();
     let mut files = s.files().unwrap();
     files.sort();
     assert_eq!(

@@ -2,15 +2,15 @@
 // jobs on different samplers run side by side. Progress comes from
 // `transfer-progress` events (at most ten a second per job).
 import { listen } from "@tauri-apps/api/event";
-import { api, message, type Kind, type Place, type ProgressEvent, type Request, type TransferResult } from "./api";
+import { api, message, sourceSampler, type Place, type ProgressEvent, type Request, type TransferKind, type TransferResult } from "./api";
 import { app } from "./state.svelte";
 
 export type JobStatus = "queued" | "running" | "done" | "error" | "cancelled";
 
 export interface JobSpec {
   request: Request;
-  kind: Kind;
-  /** The item, e.g. "Drums.akp". */
+  kind: TransferKind;
+  /** The item, e.g. "Drums.akp", or a folder, "DRUMS/". */
   label: string;
   /** Where from and to, e.g. "S5000 · SIM 1 memory", "Mac". */
   from: string;
@@ -38,7 +38,8 @@ let nextId = 1;
 
 function samplersOf(r: Request): number[] {
   const ids = new Set<number>();
-  if (r.source.at !== "mac") ids.add(r.source.sampler);
+  const from = sourceSampler(r.source);
+  if (from !== null) ids.add(from);
   if (r.dest.at !== "mac") ids.add(r.dest.sampler);
   return [...ids];
 }

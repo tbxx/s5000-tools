@@ -52,9 +52,12 @@ impl ItemKind {
     }
 }
 
+/// Indexes in the raw transfer commands (`21`, `23`, `25`, `29`, `41`) are
+/// plain 16-bit big-endian, unlike the 7-bit SysEx encoding: 128 is `00 80`.
+/// Verified on an S5000 at memory and disk-folder indexes 127-132
+/// (docs/protocol.md §6).
 fn index_bytes(index: u16) -> [u8; 2] {
-    // Matches captures for indexes below 128; see docs/protocol.md §14.
-    crate::encode::u14(index)
+    index.to_be_bytes()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,12 +128,11 @@ impl Download {
         )
     }
 
-    /// Getting a file from the current folder of the selected disk
-    /// (`41 <name> 00`, docs/protocol.md §6).
-    pub fn start_disk(file_name: &str) -> (Self, Vec<u8>) {
-        let mut request = vec![0x41];
-        request.extend(file_name.bytes().filter(|&b| b != 0));
-        request.push(0);
+    /// Getting a file from the current folder of the selected disk by its
+    /// index in that folder (`41 <index hi> <index lo>`, docs/protocol.md §6).
+    pub fn start_disk(file_index: u16) -> (Self, Vec<u8>) {
+        let [hi, lo] = index_bytes(file_index);
+        let request = vec![0x41, hi, lo];
         (
             Self {
                 state: DownloadState::BlockSize,
@@ -314,6 +316,15 @@ mod tests {
         assert_eq!(d.feed(b"!!").unwrap(), Step::Send(vec![vec![0]]));
         assert_eq!(d.feed(&[0, 0, 0, 0]).unwrap(), Step::Done);
         assert_eq!(d.into_data(), b"RIFF..!!");
+    }
+
+    #[test]
+    fn indexes_are_16_bit_big_endian() {
+        // Checked on an S5000: the 7-bit form (`01 00`) gets nothing back.
+        assert_eq!(Download::start(ItemKind::Sample, 128).1, vec![0x21, 0x00, 0x80]);
+        assert_eq!(Download::start(ItemKind::Program, 300).1, vec![0x23, 0x01, 0x2C]);
+        assert_eq!(Download::start_disk(0).1, vec![0x41, 0x00, 0x00]);
+        assert_eq!(Download::start_disk(129).1, vec![0x41, 0x00, 0x81]);
     }
 
     #[test]

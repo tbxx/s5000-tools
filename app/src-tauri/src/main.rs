@@ -28,6 +28,13 @@ struct Lost {
     message: String,
 }
 
+#[derive(Serialize, Clone)]
+struct MultiActivity {
+    id: u32,
+    #[serde(flatten)]
+    activity: worker::Activity,
+}
+
 /// Remembers the window's position and size between runs. With
 /// S5000_TOOLS_CONFIG_DIR set (testing), the file goes there too.
 fn window_state<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
@@ -72,6 +79,9 @@ fn main() {
                 drop(match event {
                     worker::Event::Lost(message) => handle.emit("sampler-lost", Lost { id, message }),
                     worker::Event::MemoryChanged => handle.emit("memory-changed", id),
+                    worker::Event::Activity(activity) => {
+                        handle.emit("multi-activity", MultiActivity { id, activity })
+                    }
                 })
             }));
             Ok(())
@@ -118,6 +128,8 @@ fn main() {
             commands::read_multi_live,
             commands::write_multi_param,
             commands::set_part_program,
+            commands::multi_activity,
+            commands::play_multi,
             midi::midi_send,
             midi::midi_release_all,
         ])

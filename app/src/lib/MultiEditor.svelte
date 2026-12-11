@@ -6,11 +6,16 @@
   // a live read of what the file lacks (mute, solo, multi number). Multis in
   // the sampler's memory are edited live; an .akm opened from the Mac is
   // read-only. The FX send bus settings belong to the effects editor.
+  //
+  // When the sampler is playing the multi shown, a lamp beside each part
+  // lights while the part plays voices (from the keep-alives); otherwise
+  // "Play this multi" makes the sampler play it.
   import { onMount, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { open } from "@tauri-apps/plugin-dialog";
   import Control from "./Control.svelte";
   import KeysView from "./KeysView.svelte";
+  import Lamp from "./Lamp.svelte";
   import MixerView from "./MixerView.svelte";
   import NumCell from "./NumCell.svelte";
   import { api, message, type MultiLive, type MultiView, type ParamInfo } from "./api";
@@ -152,12 +157,36 @@
   const editable = $derived(
     !!source && "memory" in source && app.connected && app.active?.id === source.sampler,
   );
+  /** The sampler is playing this multi, so its parts' lamps are live. */
+  const playing = $derived(
+    editable && !!source && "memory" in source && app.activity.get(source.sampler)?.playing === source.memory,
+  );
+  /** Voices part `p` is playing; 0 unless the sampler is playing this multi. */
+  const voices = (p: number) =>
+    playing && source && "memory" in source ? (app.activity.get(source.sampler)?.voices[p] ?? 0) : 0;
+  /** Voices the whole multi is playing, for the Play button's lamp. */
+  const totalVoices = $derived(
+    playing && source && "memory" in source
+      ? (app.activity.get(source.sampler)?.voices ?? []).reduce((n, v) => n + v, 0)
+      : 0,
+  );
   const part = $derived(view?.parts[sel]);
   const mode = $derived(app.settings.multiView ?? "table");
   const rows = $derived(
     (view?.parts ?? []).map((p, i) => ({ p, i })).filter(({ p, i }) => !usedOnly || p.program || i === sel),
   );
   const used = $derived(view?.parts.filter((p) => p.program).length ?? 0);
+  const status = $derived(
+    view
+      ? `${view.parts.length} parts, ${used} with a program · ${
+          editable
+            ? "editing the sampler's memory live"
+            : source && "file" in source
+              ? "read-only (file)"
+              : "read-only (not connected)"
+        }${editable && app.info?.simulated ? " · the simulator does not take parameter edits" : ""}`
+      : "",
+  );
   const info = (id: string) => catalog.get(id);
   const newPartOptions = $derived(info("multi.new_part_count")?.options ?? ["32", "64", "128"]);
 
@@ -282,6 +311,17 @@
       await app.refresh();
       seen = app.changed;
       await loadFromMemory(name, false);
+    } catch (e) {
+      app.fail(e);
+    }
+  }
+
+  /** Makes the sampler play the multi shown. */
+  async function play() {
+    if (playing || !source || !("memory" in source)) return;
+    try {
+      await api.playMulti(source.sampler, source.memory);
+      app.say(`${app.label(source.sampler)} is playing ${source.memory}`);
     } catch (e) {
       app.fail(e);
     }
@@ -429,6 +469,23 @@
         {#each app.memory.multis as m}<option value={m.name}>{m.name}</option>{/each}
       </select>
     </label>
+    <!-- One button for both states, as wide as its longer label, so
+         nothing moves when the sampler starts or stops playing this multi. -->
+    <button
+      class="play"
+      class:live={playing}
+      onclick={play}
+      disabled={!editable}
+      aria-pressed={playing}
+      title={playing
+        ? `The sampler is playing this multi: ${totalVoices === 1 ? "1 voice" : `${totalVoices} voices`} now. Each part's lamp lights while it plays.`
+        : editable
+          ? "Make the sampler play this multi (in Multi mode); its parts' lamps then light as they play"
+          : "Only a multi in the active sampler's memory can play"}
+    >
+      <Lamp voices={totalVoices} title="" />
+      <span class="swap"><span class:hide={playing}>Play</span><span class:hide={!playing}>Playing</span></span>
+    </button>
     <span class="segments views" role="radiogroup" aria-label="Show the parts as">
       {#each [["table", "Table"], ["mixer", "Mixer"], ["keys", "Keys"]] as [id, name]}
         <button role="radio" aria-checked={mode === id} class:active={mode === id} onclick={() => app.save({ multiView: id as "table" | "mixer" | "keys" })}>{name}</button>
@@ -437,12 +494,7 @@
     <button onclick={newMulti} disabled={!app.connected || loading}>New multi…</button>
     <button onclick={loadFile}>Open .akm file…</button>
     {#if view}
-      <span class="name">{view.name}</span>
-      <span class="muted">
-        {view.parts.length} parts, {used} with a program ·
-        {editable ? "editing the sampler's memory live" : source && "file" in source ? "read-only (file)" : "read-only (not connected)"}
-        {#if editable && app.info?.simulated}· the simulator does not take parameter edits{/if}
-      </span>
+      <span class="status muted" title="{view.name}: {status}"><b class="name">{view.name}</b> · {status}</span>
     {/if}
   </div>
 
@@ -501,6 +553,7 @@
         {usedOnly}
         {programChoices}
         {assign}
+        voices={playing ? voices : null}
       />
     {:else if mode === "keys"}
       <KeysView
@@ -513,12 +566,14 @@
         {chosen}
         onselect={select}
         {usedOnly}
+        voices={playing ? voices : null}
       />
     {:else}
       <div class="layout">
         <div class="table-wrap" data-pane>
           <table class="parts">
             <colgroup>
+              <col class="w-lamp" />
               <col class="w-part" />
               <col class="w-program" />
               {#each groups as g}
@@ -528,7 +583,7 @@
             </colgroup>
             <thead>
               <tr class="groups">
-                <th colspan="2" class="sign-cell" style:--route="var(--mta-purple)">Part</th>
+                <th colspan="3" class="sign-cell" style:--route="var(--mta-purple)">Part</th>
                 {#each groups as g}
                   <th colspan={g.cols.length + (g.title === "Keys" ? 1 : 0)} class="sign-cell" style:--route="var(--mta-{g.route})">
                     {g.title}
@@ -536,6 +591,7 @@
                 {/each}
               </tr>
               <tr class="heads">
+                <th aria-label="Playing"></th>
                 <th class="num-head">#</th>
                 <th>Program</th>
                 {#each groups as g}
@@ -553,6 +609,7 @@
                   onpointerdown={(e) => select(e, i)}
                   onfocusin={(e) => keyboardFocus(e) && select(e, i)}
                 >
+                  <td class="lamp-cell">{#if playing}<Lamp voices={voices(i)} />{/if}</td>
                   <td class="partno"><button class="pick" aria-pressed={chosen.has(i)} aria-label="Part {i + 1}">{i + 1}</button></td>
                   <td>{@render programPicker(i, p.program, false)}</td>
                   {#each groups as g}
@@ -635,10 +692,31 @@
     margin-bottom: 12px;
     border-bottom: 1px solid var(--rule);
   }
-  .name {
-    font-size: 17px;
-    font-weight: 700;
-    margin-left: 6px;
+  /* What is shown, after the buttons: cut short rather than wrapped. */
+  .status {
+    flex: 1 1 160px;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .status .name {
+    color: var(--text);
+  }
+  .play {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  /* Both labels in one cell; the hidden one keeps the width. */
+  .swap {
+    display: inline-grid;
+  }
+  .swap > span {
+    grid-area: 1 / 1;
+  }
+  .swap > .hide {
+    visibility: hidden;
   }
   .empty {
     padding: 30px 0;
@@ -739,6 +817,9 @@
     table-layout: fixed;
     border-collapse: collapse;
     font-size: 11px;
+  }
+  .w-lamp {
+    width: 14px;
   }
   .w-part {
     width: 30px;
@@ -899,6 +980,9 @@
   }
   .range {
     padding: 0 4px;
+  }
+  .lamp-cell {
+    padding: 0 0 0 4px;
   }
   .track {
     position: relative;

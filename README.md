@@ -52,6 +52,7 @@ replace Akai's Windows-only ak.Sys on macOS, Linux and Windows.
 |---|---|
 | S5000, OS 2.14, macOS 14 (Apple Silicon) | Works: transfers in both directions with dependencies, rename/delete/create, live parameter editing, front panel, meters |
 | Disk operations (load, save, delete on the sampler's disks) | Works. One documented disk command restarts an S5000 and is never sent |
+| Copying files between the computer and the sampler's disks | Works, both ways, on a 32 GB FAT32 card. The sampler reports no free space, so none is shown |
 | S6000, OS 1.x, other OS 2.x versions | Untested; likely to work |
 | Windows, Linux | Builds and passes tests; untested with a sampler |
 

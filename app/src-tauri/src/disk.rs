@@ -3,6 +3,7 @@
 //! remembers where it is, so repeated operations in one folder cost no
 //! extra requests.
 
+use s5k::disk::SaveType;
 use serde::{Deserialize, Serialize};
 
 use crate::transfer::Kind;
@@ -144,6 +145,22 @@ pub fn list(session: &mut Session, pos: &DiskPos, sizes: bool) -> CmdResult<List
         session.disk_at = None;
         e.to_string()
     })
+}
+
+/// Saves memory item `index` into the folder at `pos`, replacing a file of
+/// the same name. The S5000 lists the saved files only once the folder is
+/// opened again (OS 2.14, 2026-12-11), so the position is forgotten and the
+/// next call opens it afresh.
+pub fn save(
+    session: &mut Session,
+    pos: &DiskPos,
+    index: u16,
+    kind: SaveType,
+    children: bool,
+) -> CmdResult<()> {
+    let r = at(session, pos, |dev| dev.save_to_disk(index, kind, true, children));
+    session.disk_at = None;
+    r
 }
 
 /// Runs a disk-tools call at `pos`; forgets the position if it fails.

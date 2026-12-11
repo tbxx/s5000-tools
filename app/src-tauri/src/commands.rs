@@ -16,7 +16,7 @@ use crate::multi::{self, MultiLive};
 use crate::params::{self, MultiView, ParamInfo, ProgramView};
 use crate::samplers::{Origin, SamplerMeta, Samplers, UsbDevice};
 use crate::transfer::{self, Kind, Line, Place, Progress, Request, Source, TransferResult, index_of};
-use crate::worker::{CmdResult, Device};
+use crate::worker::{Activity, CmdResult, Device};
 
 fn str_err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -614,4 +614,24 @@ pub async fn set_part_program(
     program: String,
 ) -> CmdResult<()> {
     multi::set_part_program(&samplers, sampler, multi, part, program).await
+}
+
+/// The multi the sampler is playing and its parts' voice counts, as last
+/// reported (the `multi-activity` event carries changes).
+#[tauri::command]
+pub async fn multi_activity(samplers: State<'_, Samplers>, sampler: Option<u32>) -> CmdResult<Activity> {
+    samplers.worker(sampler)?.call(|s| Ok(s.activity.clone())).await
+}
+
+/// Makes the sampler play this multi, in Multi play mode.
+#[tauri::command]
+pub async fn play_multi(samplers: State<'_, Samplers>, sampler: Option<u32>, multi: String) -> CmdResult<()> {
+    samplers
+        .worker(sampler)?
+        .call(move |s| {
+            s.device()?.play_multi(&multi).map_err(str_err)?;
+            s.recheck_playing = true;
+            Ok(())
+        })
+        .await
 }

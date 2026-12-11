@@ -154,11 +154,14 @@
       <ul>
         <li>
           Drag between memory, disk folders, the computer's folder, the Finder or Explorer, and other samplers. Or select
-          and use <b>Get →</b> and <b>← Send</b>, or double-click.
+          and use <b>Get →</b> and <b>← Send</b>, or double-click. Send (and double-clicking a file on the right) puts
+          files where the row selected in the tree is: select a disk folder to send straight to the disk, or anything
+          in memory to send to memory. The destination shows under the button.
         </li>
         <li>
           Files go where their type belongs: <code>.wav</code> to Samples, <code>.akp</code> to Programs,
-          <code>.akm</code> to Multis, wherever on a sampler you drop them.
+          <code>.akm</code> to Multis, wherever in a sampler's memory you drop them. Dropped on a disk or a disk folder,
+          they go into it.
         </li>
         <li>
           <b>Include dependencies</b>: a program brings the samples it uses, a multi its programs and their samples. A
@@ -171,6 +174,15 @@
         <li>
           Disks: load files into memory, save items to a folder, create folders and delete. Changes on the sampler's
           disk cannot be undone.
+        </li>
+        <li>
+          The triangles open folders in place, in the tree and in the computer's folder; double-click a folder on the
+          right to go into it.
+        </li>
+        <li>
+          Folders go whole, with the folders inside them: drag one from the computer or the Finder to a disk folder,
+          from a disk to the computer, or from either into memory, where the files of every level load. Only
+          <code>.wav</code>, <code>.akp</code> and <code>.akm</code> files are copied, and empty folders are left out.
         </li>
         <li>The ▶ button on a sample plays it on the sampler.</li>
         <li><b>New program</b>, <b>New multi</b>, <b>Rename</b> and <b>Delete</b> act on the selection.</li>
@@ -253,6 +265,14 @@
           Select several parts to change them together: {mod}-click adds or removes a part, {shift}-click selects a
           range. A change to any selected part (level, pan, effects, MIDI channel, key range, mute, program…) goes to
           all of them. A plain click on a part outside the selection selects just that part.
+        </li>
+        <li>
+          <b>Play</b> makes the sampler play the multi shown, in Multi mode; the button then reads <b>Playing</b>. While
+          it plays, a lamp beside each part (and in each mixer strip and key range) lights while the part is sounding:
+          green for one voice, paling to white as the voices double (white at 16 or more). The
+          tooltip has the count, and the lamp in the button counts the whole multi. Play the sampler from its MIDI In or
+          the Keyboard window to see which parts answer. A multi chosen on the sampler's own panel shows within a few
+          seconds.
         </li>
         <li><b>Only parts with a program</b> hides empty parts.</li>
         <li><b>New multi…</b> makes one in memory with 32, 64 or 128 parts.</li>

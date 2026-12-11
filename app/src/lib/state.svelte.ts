@@ -4,7 +4,8 @@
 // `memory` and `connected` describe.
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { api, message, type Info, type Memory, type Origin, type SamplerMeta, type Settings } from "./api";
+import { SvelteMap } from "svelte/reactivity";
+import { api, message, type Activity, type Info, type Memory, type Origin, type SamplerMeta, type Settings } from "./api";
 
 export interface SamplerView extends SamplerMeta {
   memory: Memory;
@@ -27,6 +28,8 @@ class AppState {
   changed = $state(0);
   /** The settings file has been read. */
   loaded = $state(false);
+  /** Each sampler's playing multi and its parts' voice counts. */
+  activity = new SvelteMap<number, Activity>();
 
   get active(): SamplerView | undefined {
     return this.samplers.find((s) => s.active);
@@ -72,6 +75,7 @@ class AppState {
         s.status = "lost";
         s.memory = empty();
       }
+      this.activity.delete(payload.id);
       this.fail(`${this.label(payload.id)}: ${payload.message}`);
     });
     // The sampler flags memory changes in its keep-alives, including those
@@ -87,6 +91,10 @@ class AppState {
           void this.refresh(id);
         }, 400),
       );
+    });
+    // Which multi each sampler plays, and its parts' voices, as they change.
+    await listen<Activity & { id: number }>("multi-activity", ({ payload: { id, ...a } }) => {
+      if (this.sampler(id)?.status === "connected") this.activity.set(id, a);
     });
     // Other windows changed the settings, or connected, disconnected or
     // switched samplers.
@@ -122,6 +130,7 @@ class AppState {
     try {
       const list = await api.samplers();
       this.samplers = this.samplers.filter((s) => list.some((m) => m.id === s.id));
+      for (const id of [...this.activity.keys()]) if (!list.some((m) => m.id === id)) this.activity.delete(id);
       for (const m of list) {
         const was = this.sampler(m.id)?.status;
         const s = this.track(m);
@@ -192,6 +201,7 @@ class AppState {
     if (s && !s.simulated && s.short_id.startsWith("USB ")) this.dismissedUsb.add(s.short_id.slice(4));
     await api.removeSampler(id).catch((e) => this.fail(e));
     this.samplers = this.samplers.filter((s) => s.id !== id);
+    this.activity.delete(id);
     await this.sync().catch(() => {});
     this.announce();
     this.say(`Disconnected ${name}`);
@@ -232,6 +242,7 @@ class AppState {
     try {
       s.memory = await api.memory(s.id);
       this.track(await api.samplerInfo(s.id));
+      this.activity.set(s.id, await api.multiActivity(s.id));
       this.changed++;
     } catch (e) {
       this.fail(e);

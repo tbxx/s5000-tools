@@ -23,6 +23,8 @@ use crate::disk::{self, DiskPos};
 use crate::samplers::Samplers;
 use crate::worker::{CmdResult, Device, Session};
 
+mod folder;
+
 fn str_err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -180,9 +182,24 @@ pub enum Source {
         path: Vec<String>,
         file: String,
     },
+    /// A folder on the computer, with everything in it.
+    MacFolder {
+        path: PathBuf,
+    },
+    /// A folder on a sampler's disk, with everything in it; `path` ends
+    /// with the folder's own name.
+    DiskFolder {
+        sampler: u32,
+        disk: u16,
+        path: Vec<String>,
+    },
 }
 
 impl Source {
+    pub fn is_folder(&self) -> bool {
+        matches!(self, Source::MacFolder { .. } | Source::DiskFolder { .. })
+    }
+
     /// The place, and the item's kind and name.
     pub fn split(&self) -> CmdResult<(Place, Kind, String)> {
         let by_file = |file: &str| {
@@ -219,6 +236,9 @@ impl Source {
                     k,
                     n,
                 )
+            }
+            Source::MacFolder { .. } | Source::DiskFolder { .. } => {
+                return Err("a folder is copied whole, not as an item".into());
             }
         })
     }
@@ -724,6 +744,9 @@ fn order(kind: Kind) -> u8 {
 
 /// Copies an item (and what it uses, per `req.deps`) to `req.dest`.
 pub async fn run(samplers: &Samplers, req: Request, progress: Progress) -> CmdResult<TransferResult> {
+    if req.source.is_folder() {
+        return folder::run(samplers, req, progress).await;
+    }
     let (src, kind, name) = req.source.split()?;
     let dest = req.dest.clone();
     check_places(&src, &dest)?;
@@ -780,9 +803,7 @@ pub async fn run(samplers: &Samplers, req: Request, progress: Progress) -> CmdRe
                     for l in items {
                         pr.begin(&l.file);
                         let index = l.src.as_ref().and_then(|f| f.index).ok_or("no index")?;
-                        disk::at(s, &pos, |dev| {
-                            dev.save_to_disk(index, l.kind.save_type(), true, everything)
-                        })?;
+                        disk::save(s, &pos, index, l.kind.save_type(), everything)?;
                         pr.end(l.size.unwrap_or(0));
                     }
                     Ok(todo.into_iter().map(|l| l.file).collect::<Vec<_>>())

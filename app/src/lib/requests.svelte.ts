@@ -2,14 +2,14 @@
 // program's or multi's dependencies first, and fetches files for a drag to
 // the Finder.
 import { SvelteMap } from "svelte/reactivity";
-import { api, kindOfFile, message, type Kind, type Line, type Place, type Source, type TransferResult } from "./api";
+import { api, kindOfFile, message, sourceSampler, type Line, type Place, type Source, type TransferKind, type TransferResult } from "./api";
 import { queue } from "./queue.svelte";
 import { app } from "./state.svelte";
 import { describePlace, sourceLabel, tree } from "./tree.svelte";
 
 export interface Transferable {
   source: Source;
-  kind: Kind;
+  kind: TransferKind;
   size: number | null;
 }
 
@@ -44,14 +44,14 @@ export function estimate(source: Source, dest: Place, bytes: number): number | n
   return (get ? bytes / RATE.get : 0) + (put ? bytes / RATE.put : 0);
 }
 
-function sourceSampler(s: Source): number | null {
-  return s.at === "mac" ? null : s.sampler;
-}
-
+/** Whether `dest` is where `s` already is (or, for a disk folder, inside it). */
 function samePlace(s: Source, dest: Place): boolean {
-  if (s.at === "mac") return dest.at === "mac";
+  if (s.at === "mac" || s.at === "macfolder") return dest.at === "mac";
   if (s.at === "memory") return dest.at === "memory" && dest.sampler === s.sampler;
-  return dest.at === "disk" && dest.sampler === s.sampler && dest.disk === s.disk && dest.path.join("/") === s.path.join("/");
+  if (dest.at !== "disk" || dest.sampler !== s.sampler || dest.disk !== s.disk) return false;
+  const at = dest.path.join("/");
+  if (s.at === "disk") return at === s.path.join("/");
+  return at === s.path.slice(0, -1).join("/") || `${at}/`.startsWith(`${s.path.join("/")}/`);
 }
 
 /** Whether `items` can go to `dest` (not where they already are). */
@@ -91,17 +91,18 @@ class Transfers {
     }
   }
 
-  /** Mac or Finder paths as transferables; other files are reported and left out. */
-  fromPaths(paths: string[], sizes?: Map<string, number>): Transferable[] {
+  /** Files and folders dropped from the Finder; a folder goes whole, sub-folders and all. */
+  async fromFinder(paths: string[]): Promise<Transferable[]> {
     const out: Transferable[] = [];
     const skipped: string[] = [];
     for (const path of paths) {
       const name = path.split(/[\\/]/).pop() ?? path;
       const kind = kindOfFile(name);
-      if (kind) out.push({ source: { at: "mac", path }, kind, size: sizes?.get(path) ?? null });
+      if (kind) out.push({ source: { at: "mac", path }, kind, size: null });
+      else if (await api.listFolder(path).then(() => true, () => false)) out.push({ source: { at: "macfolder", path }, kind: "folder", size: null });
       else skipped.push(name);
     }
-    if (skipped.length) app.fail(`Only .wav, .akp and .akm files can be sent: left out ${skipped.join(", ")}`);
+    if (skipped.length) app.fail(`Only folders and .wav, .akp and .akm files can be sent: left out ${skipped.join(", ")}`);
     return out;
   }
 
@@ -121,7 +122,7 @@ class Transfers {
         to: describePlace(dest),
         size: item.size,
       };
-      if (item.kind === "sample" || !deps) {
+      if (item.kind === "sample" || item.kind === "folder" || !deps) {
         void queue.add({ ...base, request: { source: item.source, dest, deps: { mode: "skip" }, replace: !!app.settings.replace } }).catch(() => {});
         continue;
       }
@@ -141,9 +142,10 @@ class Transfers {
   }
 
   private from(s: Source): string {
-    if (s.at === "mac") return "Mac";
+    if (s.at === "mac" || s.at === "macfolder") return "Mac";
     if (s.at === "memory") return describePlace({ at: "memory", sampler: s.sampler });
-    return describePlace({ at: "disk", sampler: s.sampler, disk: s.disk, path: s.path });
+    const path = s.at === "diskfolder" ? s.path.slice(0, -1) : s.path;
+    return describePlace({ at: "disk", sampler: s.sampler, disk: s.disk, path });
   }
 
   private ask(item: Transferable, dest: Place, index: number, count: number) {
@@ -177,7 +179,7 @@ class Transfers {
   ready(items: Transferable[]): string[] | null {
     const paths: string[] = [];
     for (const i of items) {
-      if (i.source.at === "mac") paths.push(i.source.path);
+      if (i.source.at === "mac" || i.source.at === "macfolder") paths.push(i.source.path);
       else {
         const p = this.staged.get(this.stageKey(i.source));
         if (!p) return null;
@@ -198,7 +200,7 @@ class Transfers {
   async stage(items: Transferable[]): Promise<string[]> {
     const all = await Promise.all(
       items.map((i) => {
-        if (i.source.at === "mac") return Promise.resolve([i.source.path]);
+        if (i.source.at === "mac" || i.source.at === "macfolder") return Promise.resolve([i.source.path]);
         const key = this.stageKey(i.source);
         const done = this.staged.get(key);
         if (done) return Promise.resolve(done);
@@ -240,7 +242,7 @@ class Transfers {
         request: {
           source: i.source,
           dest: { at: "mac", folder },
-          deps: { mode: app.settings.deps && i.kind !== "sample" ? "all" : "skip" },
+          deps: { mode: app.settings.deps && i.kind !== "sample" && i.kind !== "folder" ? "all" : "skip" },
           replace: !!app.settings.replace,
         },
       }),
@@ -261,7 +263,7 @@ class Transfers {
       request: {
         source: i.source,
         dest: { at: "mac", folder },
-        deps: { mode: app.settings.deps && i.kind !== "sample" ? "all" : "skip" },
+        deps: { mode: app.settings.deps && i.kind !== "sample" && i.kind !== "folder" ? "all" : "skip" },
         replace: true,
       },
     });

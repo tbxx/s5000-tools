@@ -33,6 +33,10 @@ pub struct Heartbeat {
     /// Something in memory was created, deleted or renamed since the last
     /// keep-alive, here or on the front panel.
     pub memory_changed: bool,
+    /// How many voices each part of the current multi is playing (index 0 =
+    /// part 1). `None` when the reply carried no counts: before any multi
+    /// exists.
+    pub part_voices: Option<[u8; 128]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +176,11 @@ impl<T: Transport> Sampler<T> {
             let Some(bytes) = self.assembler.push(&packet) else {
                 continue;
             };
+            // An empty message comes before the reply to "open the root
+            // folder" from three or more folders deep (OS 2.14, 2026-12-11).
+            if bytes == [0xF0, 0xF7] {
+                continue;
+            }
             let reply = Reply::parse(&bytes).inspect_err(|_| self.stale = true)?;
             if reply.section != msg.section || reply.item != msg.reply_item() {
                 continue; // a stale or unsolicited message
@@ -218,12 +227,20 @@ impl<T: Transport> Sampler<T> {
     pub fn keep_alive(&mut self) -> Result<Heartbeat> {
         self.write_raw(&[KEEP_ALIVE])?;
         let reply = self.read_raw(4, self.timeout)?;
-        if reply.first() == Some(&1) {
-            // A 128-byte block follows once multis exist (meaning unknown).
-            self.read_raw(128, self.timeout)?;
-        }
+        // Once multis exist, a 128-byte block follows: the number of voices
+        // each part of the current multi is playing (docs/protocol.md §3).
+        let part_voices = if reply.first() == Some(&1) {
+            let block = self.read_raw(128, self.timeout)?;
+            let mut voices = [0; 128];
+            let n = block.len().min(128);
+            voices[..n].copy_from_slice(&block[..n]);
+            Some(voices)
+        } else {
+            None
+        };
         Ok(Heartbeat {
             memory_changed: reply.get(3).is_some_and(|b| b & 0x02 != 0),
+            part_voices,
         })
     }
 
@@ -363,9 +380,36 @@ impl<T: Transport> Sampler<T> {
     }
 
     pub fn delete(&mut self, kind: ItemKind, index: u16) -> Result<()> {
-        self.select(kind, index)?;
-        self.request(Message::new(Self::kind_section(kind)?, 0x08, []))?;
-        Ok(())
+        self.keeping_current_multi(kind, |s| {
+            s.select(kind, index)?;
+            s.request(Message::new(Self::kind_section(kind)?, 0x08, []))?;
+            Ok(())
+        })
+    }
+
+    /// Runs `f`, which changes the current multi, then makes the multi that
+    /// was current before current again if it still exists. Selecting a
+    /// multi over SysEx does not change the one the sampler plays, so this
+    /// keeps the current multi telling which one that is
+    /// ([`Sampler::current_multi_name`]). Other kinds run `f` alone.
+    fn keeping_current_multi<R>(
+        &mut self,
+        kind: ItemKind,
+        f: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
+        if kind != ItemKind::Multi {
+            return f(self);
+        }
+        let before = self.current_multi_name()?;
+        let result = f(self)?;
+        if let Some(name) = before {
+            match self.select_by_name(ItemKind::Multi, &name) {
+                // It was the one deleted or renamed.
+                Ok(()) | Err(Error::Sampler { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(result)
     }
 
     pub fn rename(&mut self, kind: ItemKind, index: u16, name: &str) -> Result<()> {
@@ -374,13 +418,15 @@ impl<T: Transport> Sampler<T> {
             ItemKind::Multi => 0x30,
             ItemKind::MidiFile => return Err(Error::Invalid("MIDI files cannot be renamed here".into())),
         };
-        self.select(kind, index)?;
-        self.request(Message::new(
-            Self::kind_section(kind)?,
-            item,
-            encode::string(name),
-        ))?;
-        Ok(())
+        self.keeping_current_multi(kind, |s| {
+            s.select(kind, index)?;
+            s.request(Message::new(
+                Self::kind_section(kind)?,
+                item,
+                encode::string(name),
+            ))?;
+            Ok(())
+        })
     }
 
     pub fn create_program(&mut self, name: &str, keygroups: u8) -> Result<()> {
@@ -398,9 +444,11 @@ impl<T: Transport> Sampler<T> {
             128 => 2,
             _ => return Err(Error::Invalid("a multi has 32, 64 or 128 parts".into())),
         };
-        self.request(Message::new(section::MULTI, 0x01, [size]))?;
-        self.request(Message::new(section::MULTI, 0x02, encode::string(name)))?;
-        Ok(())
+        self.keeping_current_multi(ItemKind::Multi, |s| {
+            s.request(Message::new(section::MULTI, 0x01, [size]))?;
+            s.request(Message::new(section::MULTI, 0x02, encode::string(name)))?;
+            Ok(())
+        })
     }
 
     /// Starts or stops playing a sample on the sampler's outputs.
@@ -418,9 +466,11 @@ impl<T: Transport> Sampler<T> {
         self.run_download(download, &request, progress)
     }
 
-    /// Fetches a file from the current folder of the selected disk.
+    /// Fetches a file from the current folder of the selected disk. The
+    /// sampler takes the file's index, so the name is looked up first.
     pub fn get_from_disk(&mut self, file_name: &str, progress: Progress) -> Result<Vec<u8>> {
-        let (download, request) = Download::start_disk(file_name);
+        let index = self.file_index(file_name)?;
+        let (download, request) = Download::start_disk(index);
         self.run_download(download, &request, progress)
     }
 
