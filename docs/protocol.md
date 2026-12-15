@@ -700,6 +700,13 @@ empty message, `F0 F7`, before its normal reply; it does go to the root.
 s5000-tools skips empty messages while waiting for a reply (OS 2.14,
 2026-12-11).
 
+There is no move or copy on the disk. `10 18` renames a folder in place
+(contents kept), but a new name holding a path (`DEST\SRC`, `DEST/SRC`,
+`\TOP\DEST\SRC`, `..\TOP\DEST\SRC`) is refused with `104` (unable to
+create) and nothing changes; `10 28` refuses paths the same way
+(`..\DEST\Probe`, `INNER\Probe`). An unknown old name gives `103` (OS 2.14,
+2026-12-14).
+
 After a save (`10 2C`), `10 20` and `10 22` still list the folder as it was:
 the saved files appear only once a folder is opened again (`10 13`, or `10 14`
 and back). A file written by a raw `40` upload, a deleted file and a created

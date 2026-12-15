@@ -890,22 +890,6 @@ fn shown(cat: &s5k::params::Catalog, p: &s5k::params::Param, v: &s5k::params::Va
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::selector_sets;
-
-    #[test]
-    fn a_selector_is_read_for_each_value_unless_fixed() {
-        let cat = s5k::catalog();
-        let zone = cat.get("zone.level").unwrap();
-        assert_eq!(selector_sets(zone, &[]), vec![vec![1], vec![2], vec![3], vec![4]]);
-        assert_eq!(selector_sets(zone, &[2]), vec![vec![2]]);
-        let plain = cat.get("keygroup.cutoff").unwrap();
-        assert_eq!(selector_sets(plain, &[]), vec![Vec::<u8>::new()]);
-        assert_eq!(selector_sets(plain, &[1]), vec![Vec::<u8>::new()]);
-    }
-}
-
 /// The selector combinations a parameter is read for: `fixed` if given (and it has a
 /// selector), else every value of each of its selectors.
 fn selector_sets(p: &s5k::params::Param, fixed: &[u8]) -> Vec<Vec<u8>> {
@@ -973,5 +957,21 @@ fn value_json(
             serde_json::json!({"id": p.id, "select": sel, "value": value, "shown": shown(cat, p, v)})
         }
         Err(e) => serde_json::json!({"id": p.id, "select": sel, "error": e}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::selector_sets;
+
+    #[test]
+    fn a_selector_is_read_for_each_value_unless_fixed() {
+        let cat = s5k::catalog();
+        let zone = cat.get("zone.level").unwrap();
+        assert_eq!(selector_sets(zone, &[]), vec![vec![1], vec![2], vec![3], vec![4]]);
+        assert_eq!(selector_sets(zone, &[2]), vec![vec![2]]);
+        let plain = cat.get("keygroup.cutoff").unwrap();
+        assert_eq!(selector_sets(plain, &[]), vec![Vec::<u8>::new()]);
+        assert_eq!(selector_sets(plain, &[1]), vec![Vec::<u8>::new()]);
     }
 }
